@@ -1,0 +1,316 @@
+"""
+HaLF_JWST_Z21 -- Halpha luminosity function likelihood (Covelo-Paz+25 + MAGNIF),
+Zeus21-v2-native backbone. SELF-CONTAINED (no modeling_tools import inside the
+MontePython process): the Z21 backbone is the z21_step0B-certified duplication;
+the Halpha layer (A_Ha, logLHa_logSFR, LOGSFR_PIV=0.2, KAPPA_FID_LOG) is copied
+verbatim from modeling_tools; volume_quantities/gl_nodes copied verbatim.
+vs the retired v5 file: Q GONE, dsigma_MUV_dlogMh GONE (constant sigma_MUV),
+f_Ha kept (multiplies ONLY the SFR-stochasticity term), dkappa Gaussian prior
+kept here. Data file, 8 columns:
+  z_eff  z_min  z_max  logL  dlogL  Phi  sigma  dset(1=CP25, 2=MAGNIF)
+"""
+import os
+import numpy as np
+from scipy.special import erf
+from scipy.integrate import simpson
+from montepython.likelihood_class import Likelihood
+
+# ---- Halpha-sector conventions (FROZEN; copied verbatim from modeling_tools) ----
+KAPPA_FID_LOG = 41.10                       # Kennicutt 1998, Salpeter
+LOGSFR_PIV    = 0.2                         # pivot moved to the data's actual median
+
+
+def A_Ha(z, logsfr, A1, q, r):
+    """Halpha attenuation (mag): A_Ha = max(0, A1 + q (logSFR - 1) + r (z-5)).
+    A1 is the attenuation at logSFR = 1, the quantity Covelo-Paz+25 publish.
+    See src/model.py for why the pivot sits there and why A1 > 0 is required."""
+    return np.maximum(0., A1 + q * (logsfr - 1.0) + r * (z - 5.))
+
+
+def sd_A_trunc(x, sigma_A):
+    """Standard deviation of A = max(0, X) with X ~ N(x, sigma_A).
+
+    The attenuation cannot be negative, so the realised A is a Gaussian
+    TRUNCATED at zero and its scatter is NOT sigma_A. With a = x/sigma_A,
+
+        sd(A)/sigma_A = sqrt[(a^2+1) Phi(a) + a phi(a) - (a Phi(a) + phi(a))^2]
+
+    which tends to 1 well above the threshold, is 0.584 at it, and falls to
+    zero well below -- where the model says every galaxy is dust-free and there
+    is nothing left to scatter.
+
+    Using sigma_A flat instead OVER-states the intrinsic scatter wherever the
+    mean attenuation is zero. Most of the Balmer-decrement sample sits there,
+    so the fit compensated by pushing sigma_A down: the pile-up of sigma_A
+    against its positivity boundary was partly this, not only the data.
+
+    NOTE the MEAN is still max(0, x) rather than the truncated mean
+    x Phi(a) + sigma_A phi(a). Using the truncated mean as well would be fully
+    self-consistent but changes the definition of A1 and every fitted value; it
+    is recorded here as a known approximation rather than made silently.
+    """
+    s = np.maximum(sigma_A, 1e-8)
+    a = x / s
+    P = 0.5 * (1. + erf(a / np.sqrt(2.)))
+    p = np.exp(-0.5 * a * a) / np.sqrt(2. * np.pi)
+    v = (a * a + 1.) * P + a * p - (a * P + p)**2
+    return s * np.sqrt(np.maximum(v, 0.))
+
+
+def logLHa_logSFR(z, logsfr, A1, q, r, dkappa, pHa):
+    """OBSERVED log10 L_Ha: power-law conversion at the frozen pivot, minus dust."""
+    return (KAPPA_FID_LOG + dkappa + LOGSFR_PIV + pHa * (logsfr - LOGSFR_PIV)
+            - 0.4 * A_Ha(z, logsfr, A1, q, r))
+
+
+def volume_quantities(z, h, Om):
+    p25, w25 = np.polynomial.legendre.leggauss(25)
+    x = z / 2. * p25 + z / 2.
+    rcom = 299792.458 * (z / 2.) * np.dot(1. / np.sqrt(Om * (1 + x)**3 + 1. - Om), w25) / (100. * h)
+    dVdz = rcom**2 / np.sqrt(Om * (1 + z)**3 + 1. - Om)
+    return rcom, dVdz
+
+
+def gl_nodes(z1, z2, h, Om):
+    n = 2 if (z2 - z1) <= 1.01 else 3
+    x, glw = np.polynomial.legendre.leggauss(n)
+    zk = (z2 - z1) / 2. * x + (z2 + z1) / 2.
+    wv = glw * np.array([volume_quantities(z, h, Om)[1] for z in zk])
+    return zk, wv / wv.sum()
+
+
+class HaLF_JWST_Z21(Likelihood):
+
+    def __init__(self, path, data, command_line):
+
+        Likelihood.__init__(self, path, data, command_line)
+
+        self.need_cosmo_arguments(data, {'output': 'mPk', 'P_k_max_1/Mpc': 500.,
+                                         'z_max_pk': self.z_max_pk})
+
+        folder = os.path.dirname(os.path.abspath(__file__))
+        self.raw0 = np.loadtxt(os.path.join(folder, self.data_file))
+
+        # dataset selection (lensed flag): col 7 -> 1 = Covelo-Paz+25 blank
+        # field, 2 = MAGNIF (LENSED, supplies the faintest Halpha bins).
+        # Filtering BEFORE zbins so no GL nodes are built for emptied bins.
+        _keep = np.isin(self.raw0[:, 7].astype(int), self.dataset_ids)
+        assert _keep.sum() > 0, "dataset_ids selects no HaLF rows"
+        self.raw0 = self.raw0[_keep]
+
+        # Minimum fractional error on Phi, per dataset, applied ONCE here rather
+        # than in _build (which runs every likelihood call). The HaLF carried NO
+        # floor until 2026-08; without one, MAGNIF's faintest bins -- the only
+        # ones 1.4 dex below the blank-field limit -- entered with
+        # statistical-only uncertainties and dominated the low-SFR constraint,
+        # setting p_Ha and through it the entire dust sector. MAGNIF (id 2) is
+        # LENSED and Fu+25 do not propagate the magnification systematic into
+        # their published errors, hence the larger minError_lensed.
+        _floor = np.where(np.isin(self.raw0[:, 7].astype(int), self.lensed_ids),
+                          self.minError_lensed, self.minError)
+        self.raw0[:, 6] = np.maximum(_floor * self.raw0[:, 5], self.raw0[:, 6])
+
+        self.zbins = sorted({(r[1], r[2]) for r in self.raw0})
+        self.Mhalos = np.geomspace(1e7, 1e14, 1000)
+        self._cosmo_key, self.C = None, None
+
+    # ===== Zeus21-v2 backbone: verbatim duplication, certified by z21_step0B =====
+    # Conventions (Z21, NOT GALLUMI): alphastar/betastar SIGN-FLIPPED
+    # (fstar ~ 1/[(M/Mc)^-alpha + (M/Mc)^-beta], vanilla alpha=+0.5, beta=-0.5);
+    # eps(z) = 10^log10_epsstar * 10^(dlog10epsstardz*(z-8)), pivot z=8 FIXED;
+    # Mc(z) OPTIONAL (use_mcz); SFR = Mhdot_exp * fstar * fduty. NO Q, NO growth factors,
+    # NO per-step sigma pass -- the astro evaluation is pure numpy.
+
+    def Matom(self, z):
+        # sfrd.py v2 verbatim
+        return 3.3e7 * pow((1. + z) / 21., -3. / 2)
+
+    def Hub_invyr(self, cosmo, z):
+        # cosmology.py v2: analytic H(z) incl. radiation, then KmToMpc*yrTos
+        Hkms = cosmo.h() * 100. * np.sqrt(cosmo.Omega_m() * pow(1. + z, 3)
+               + cosmo.Omega_r() * pow(1. + z, 4) + cosmo.Omega_Lambda())
+        return Hkms / self.MpcToKm * self.yrTos
+
+    def MUV_of_Mh_vec(self, cosmo, data, z, Mh):
+        """<MUV>(Mh), VECTORIZED over the whole mass grid -- replaces GALLUMI's
+        per-mass MUV_from_Mh loop; with Q gone nothing here touches CLASS."""
+        q = lambda n: (data.mcmc_parameters[n]['current']
+                       * data.mcmc_parameters[n]['scale'])
+        eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz') * (z - 8.0))
+        # Mc(z) = Mc * 10^(dlog10Mc_dz (z - 8)), switchable. use_mcz = False
+        # reproduces the constant-Mc (zeus21) model EXACTLY. Freed because a
+        # fixed knee cannot follow the observed UV LF: Donnan+24's own DPL fits
+        # need M* to brighten by 1.12 mag from z = 9 to 12.5 while phi* falls
+        # 24x, so a constant-Mc model must under-predict at z >= 11.
+        Mc = pow(10., q('log10_Mc') + (q('dlog10Mc_dz') * (z - 8.0)
+                                       if self.use_mcz else 0.0))
+        fstar = (cosmo.Omega_b() / cosmo.Omega_m()) * np.clip(
+            2.0 * eps / (pow(Mh / Mc, -q('alphastar')) + pow(Mh / Mc, -q('betastar'))),
+            0, 1.0)                                    # fstarmax = 1.0, fixed in zeus21 v2
+        fduty = np.exp(-self.Matom(z) / Mh)
+        Mhdot = (self.alpha_accretion * Mh * (1. + z) * self.Hub_invyr(cosmo, z))
+        SFR = Mhdot * fstar * fduty
+        return -2.5 * np.log10(SFR / self.kappaUV) + 51.63
+
+    # Sheth-Tormen HMF: GALLUMI structure, zeus21-v2 conventions (sigma -- massless
+    # nu so sigma == sigma_cb; RELATIVE dsigma step _depsM = 0.01; rho_crit from
+    # the .data file carries the zeus21-v2 value)
+    def HMF(self, cosmo, data, z, M):
+        rhoM = pow(cosmo.h(), 2) * cosmo.Omega_m() * self.rho_crit
+        deps = 0.01
+        sigma = cosmo.sigma(pow(3.0 * M / (4.0 * np.pi * rhoM), 1.0 / 3), z)
+        dsigmadM = (
+            cosmo.sigma(pow(3.0 * M * (1 + deps) / (4.0 * np.pi * rhoM), 1.0 / 3), z)
+            - cosmo.sigma(pow(3.0 * M * (1 - deps) / (4.0 * np.pi * rhoM), 1.0 / 3), z)
+        ) / (M * 2.0 * deps)
+        # v2 ST_HMF nutilde ordering VERBATIM (cosmology.py) -- algebraically equal
+        # to GALLUMI's writing, but bit-identical to zeus21 v2 / modeling_tools_z21
+        nutilde = np.sqrt(self.aST) * self.deltaST / sigma
+        return (-self.AST * np.sqrt(2. / np.pi) * nutilde
+                * (1. + pow(nutilde, -2.0 * self.pST)) * np.exp(-pow(nutilde, 2) / 2.0)
+                * (rhoM / (M * sigma)) * dsigmadM)
+
+    def logSFR_of_Mh_vec(self, cosmo, data, z, Mh, Mhdot):
+        """log10 SFR(Mh) with the cosmology-only Mhdot passed from the cache --
+        same formulas as MUV_of_Mh_vec in the UVLF_*_Z21 modules."""
+        q = lambda n: (data.mcmc_parameters[n]['current']
+                       * data.mcmc_parameters[n]['scale'])
+        eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz') * (z - 8.0))
+        # Mc(z) = Mc * 10^(dlog10Mc_dz (z - 8)), switchable. use_mcz = False
+        # reproduces the constant-Mc (zeus21) model EXACTLY. Freed because a
+        # fixed knee cannot follow the observed UV LF: Donnan+24's own DPL fits
+        # need M* to brighten by 1.12 mag from z = 9 to 12.5 while phi* falls
+        # 24x, so a constant-Mc model must under-predict at z >= 11.
+        Mc = pow(10., q('log10_Mc') + (q('dlog10Mc_dz') * (z - 8.0)
+                                       if self.use_mcz else 0.0))
+        fstar = (cosmo.Omega_b() / cosmo.Omega_m()) * np.clip(
+            2.0 * eps / (pow(Mh / Mc, -q('alphastar')) + pow(Mh / Mc, -q('betastar'))),
+            0, 1.0)
+        fduty = np.exp(-self.Matom(z) / Mh)
+        return np.log10(Mhdot * fstar * fduty)
+
+    # ---- sigma_MUV(z): inert unless use_dsigma_MUV_dz = True ----
+    def sigma_MUV_of_z(self, data, z):
+        """sigma_MUV(z), floored at sigma_MUV_floor.
+
+        Two forms, selected by sigma_break:
+
+          sigma_break = 0   LINEAR about z_piv_sigma:
+              sigma + dsigma_MUV_dz * (z - z_piv_sigma)
+            This acts at EVERY redshift, so the HST block constrains the slope
+            directly and the fit is pulled to dsigma < 0.
+
+          sigma_break > 0   ONE-SIDED:
+              sigma + dsigma_MUV_dz * max(0, z - sigma_break)
+            Below the break the parameter has no effect at all, so the low-z
+            data fix sigma alone and the slope is determined by the high-z data
+            by themselves. This is a structural decoupling, not merely a weaker
+            correlation.
+
+        With use_dsigma_MUV_dz = False the parameter is absent from the .param
+        file and this returns the constant value, i.e. bit-identical to the
+        certified v1 likelihood.
+        """
+        s = (data.mcmc_parameters['sigma_MUV']['current']
+                * data.mcmc_parameters['sigma_MUV']['scale'])
+        if not self.use_dsigma_MUV_dz:
+            return s
+        ds = (data.mcmc_parameters['dsigma_MUV_dz']['current']
+                * data.mcmc_parameters['dsigma_MUV_dz']['scale'])
+        dz = (max(0., z - self.sigma_break) if self.sigma_break > 0
+              else z - self.z_piv_sigma)
+        return max(self.sigma_MUV_floor, s + ds * dz)
+
+
+    def _build(self, cosmo, data, h, Om):
+        """Cosmology-only tables + AP-rescaled data for the current cosmology."""
+        nodes, node_tab = {}, {}
+        for z1, z2 in self.zbins:
+            zk, wv = gl_nodes(z1, z2, h, Om)
+            nodes[(z1, z2)] = (zk, wv)
+            for z in zk:
+                z = round(float(z), 10)
+                if z not in node_tab:
+                    node_tab[z] = dict(
+                        H=np.array([self.HMF(cosmo, data, z, m) for m in self.Mhalos]),
+                        Mhdot=(self.alpha_accretion * self.Mhalos * (1. + z)
+                               * self.Hub_invyr(cosmo, z)))
+        raw = self.raw0.copy()
+        for i in range(len(raw)):
+            z, z1, z2 = raw[i, 0], raw[i, 1], raw[i, 2]
+            rc = lambda zz, h_, Om_: volume_quantities(zz, h_, Om_)[0]
+            Vr = ((rc(z2, .7, .3)**3 - rc(z1, .7, .3)**3)
+                  / (rc(z2, h, Om)**3 - rc(z1, h, Om)**3))
+            raw[i, 5:7] *= Vr
+            raw[i, 3] += 2. * np.log10(rc(z, h, Om) / rc(z, .7, .3))
+        return dict(nodes=nodes, node_tab=node_tab, raw=raw)
+
+    def loglkl(self, cosmo, data):
+        h, Om = cosmo.h(), cosmo.Omega_m()
+        _key = tuple(sorted((k, str(v)) for k, v in data.cosmo_arguments.items()))
+        if _key != self._cosmo_key:
+            self.C = self._build(cosmo, data, h, Om)
+            self._cosmo_key = _key
+        C = self.C
+
+        q = lambda n: (data.mcmc_parameters[n]['current']
+                       * data.mcmc_parameters[n]['scale'])
+        dk, pHa, f_Ha = q('dkappa'), q('p_Ha'), q('f_Ha')
+
+        A1, qd, sigA = q('A1_dust'), q('q_dust'), q('sigma_A')
+        rd = q('r_dust') if self.use_rdust else 0.0   # A_Ha z-trend, switchable
+
+        # SFR-stochasticity scatter amplified by f_Ha. CONVENTION (FROZEN, and the
+        # one every existing chain was sampled with): f_Ha multiplies the STANDARD
+        # DEVIATION, so the variance carries f_Ha**2. The paper's Eq. 11 puts f_Ha
+        # on the variance and disagrees -- fix the paper, not this line, unless you
+        # re-run everything. sHa is now per-node because sigma_MUV may depend on z.
+        mu_of, sHa_of = {}, {}
+        for z, tab in C['node_tab'].items():
+            logsfr = self.logSFR_of_Mh_vec(cosmo, data, z, self.Mhalos, tab['Mhdot'])
+            mu_of[z] = (tab['H'], logLHa_logSFR(z, logsfr, A1, qd, rd, dk, pHa))
+            sMUV = self.sigma_MUV_of_z(data, z)
+
+            # SFR stochasticity propagates through the FULL derivative of the
+            # mean relation, which BENDS where the dust switches on:
+            #     d logL/d logSFR = p_Ha - 0.4 dA/dlogSFR = p_Ha - 0.4 q  (A > 0)
+            #                                             = p_Ha          (A = 0)
+            # Using p_Ha alone over-states the scatter above the threshold by a
+            # factor 2.15 at the fitted q = 1.77, smearing the bright end and
+            # making those bins easier to populate by upscattering than the
+            # model's own mean relation allows. Invisible until v7, because
+            # every earlier run fitted A_Ha ~ 0 and the bend vanished.
+            x_dust = A1 + qd * (logsfr - 1.0) + rd * (z - 5.)
+            p_eff = pHa - 0.4 * np.where(x_dust > 0., qd, 0.)
+            sHa_of[z] = np.sqrt((f_Ha * p_eff * sMUV / 2.5)**2
+                                + (0.4 * sd_A_trunc(x_dust, sigA))**2)
+
+
+        chi2 = 0.
+        for r in C['raw']:
+            zk, wv = C['nodes'][(r[1], r[2])]
+            Lc, w = r[3], r[4]
+            m = 0.
+            for z, wz in zip(zk, wv):
+                H, mu = mu_of[round(float(z), 10)]
+                sHa = sHa_of[round(float(z), 10)]
+
+                g = 0.5 * (erf((mu - (Lc - w / 2)) / (sHa * np.sqrt(2)))
+                           - erf((mu - (Lc + w / 2)) / (sHa * np.sqrt(2))))
+                m += wz * simpson(H * g / w, x=self.Mhalos)
+            chi2 += (m - r[5])**2 / r[6]**2
+
+        # Optional external anchor on the mean Halpha attenuation. The HaLF
+        # constrains only the PRODUCT (L_Ha/SFR)_int x 10^(-0.4 A_Ha), so
+        # without this the threshold runs above the data, A_Ha -> 0 and dkappa
+        # absorbs the suppression. Covelo-Paz+25 report a median A_Ha = 0.47 mag
+        # (SED fitting, validated against JADES DR3 decrements for 86 sources).
+        # Evaluated at the sample medians, NOT integrated over the LF: the
+        # published number is a median, so comparing a median to a median is the
+        # like-for-like statement.
+        lnprior = 0.
+        if self.use_aha_prior:
+            A_mod = A_Ha(self.aha_prior_z, self.aha_prior_logsfr, A1, qd, rd)
+            lnprior = -0.5 * ((A_mod - self.aha_prior_mean)
+                              / self.aha_prior_sigma)**2
+        return -0.5 * chi2 - 0.5 * (dk / self.dkappa_prior_sigma)**2 + lnprior

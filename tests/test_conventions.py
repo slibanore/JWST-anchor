@@ -1,0 +1,790 @@
+"""
+tests/test_conventions.py -- the conventions everything downstream assumes.
+
+Pure: no CLASS, no MontePython, no chains, no data files. Runs in under a
+second, so it can be the first thing anyone runs on a fresh clone.
+
+    pytest tests/test_conventions.py -v
+    python tests/test_conventions.py
+
+Every check here exists because the corresponding mistake was actually made in
+this project and cost time to find. A constant defined twice with two values; a
+switchable parameter that stayed in `use_nuisance` after leaving the .param
+file; the doublet factor applied to the wrong oxygen line; f_Halpha moved
+between the variance and the standard deviation. None of those raise an error
+when they happen -- they produce plausible, wrong numbers.
+"""
+import os
+import re
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import config as C                                          # noqa: E402
+import src.model as mz                                      # noqa: E402
+
+
+# ---------------------------------------------------------------- constants
+def test_constants_have_one_definition():
+    """model.py imports its constants from config; if anyone re-forks a value,
+    the two definitions drift and nothing complains."""
+    pairs = [('ALPHA_ACCRETION', mz.ALPHA_ACCRETION, C.ALPHA_ACCRETION),
+             ('CASE_B_DECREMENT', mz.CASE_B_DECREMENT, C.CASE_B_DECREMENT),
+             ('KAPPA_UV', mz.KAPPA_UV, C.KAPPA_UV),
+             ('MAG_ZP', mz.MAG_ZP, C.MAG_ZP),
+             ('KAPPA_FID_LOG', mz.KAPPA_FID_LOG, C.KAPPA_HA_LOG),
+             ('LOGSFR_PIV', mz.LOGSFR_PIV, C.LOGSFR_PIV_HA),
+             ('SFR_PIV_ZSFR', mz.SFR_PIV_ZSFR, C.LOGSFR_PIV_RATIO),
+             ('R3R2_SFR_PIV', mz.R3R2_SFR_PIV, C.LOGSFR_PIV_RATIO),
+             ('R3R2_Z_PIV', mz.R3R2_Z_PIV, C.Z_PIV)]
+    bad = [(n, a, b) for n, a, b in pairs if a != b]
+    assert not bad, f'constants disagree between model and config: {bad}'
+
+
+def test_all_z_trends_share_one_pivot():
+    """alpha2, beta1, Z2, a2, b2 and dsigma/dz all pivot at z = 5. A parameter
+    fitted at one pivot and evaluated at another is silently wrong."""
+    assert C.Z_PIV == 5.0
+    assert mz.R3R2_Z_PIV == C.Z_PIV
+
+
+def test_case_b_is_fixed_not_sampled():
+    """The intrinsic decrement is fixed at the Case B value; only its residual
+    z-trend (beta1) is fitted."""
+    assert mz.CASE_B_DECREMENT == 2.86
+    for f in (C.Flags(sector='joint'), C.Flags(sector='halpha')):
+        assert 'D0' not in C.declared(f) and 'beta0' not in C.declared(f)
+
+
+def test_retired_parameters_are_gone():
+    """Q, Mturn_fixed and the mass-dependent dsigma_MUV_dlogMh were retired.
+    A leftover reference means some code path still expects them."""
+    for name in ('Q', 'Mturn_fixed', 'dsigma_MUV_dlogMh'):
+        assert not hasattr(mz, name), f'{name} survives in model.py'
+    for f in (C.Flags(sector='joint'), C.Flags(sector='uvlf'),
+              C.Flags(sector='halpha')):
+        assert 'dsigma_MUV_dlogMh' not in C.declared(f)
+
+
+def test_likelihood_data_constants_match_config():
+    """The .data files carry constants that MUST equal the config values -- they
+    are read by MontePython, not by anything that imports config, so a change in
+    config would otherwise silently fail to propagate. salpeter_shift is the
+    dangerous one: it converts the decrement sample's SFR scale, and a mismatch
+    would shift the whole dust sector without any error."""
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'likelihoods_jwst')
+    if not os.path.isdir(root):
+        return                                    # modules not present in this checkout
+    # CHABRIER_TO_SALPETER lives in model.py (used by the SFR harmonisation),
+    # the rest in config -- each defined exactly once, which is the point.
+    want = {'salpeter_shift': mz.CHABRIER_TO_SALPETER,
+            'alpha_accretion': C.ALPHA_ACCRETION,
+            'kappaUV': C.KAPPA_UV,
+            'z_piv_sigma': C.Z_PIV,
+            'rho_crit': C.RHO_CRIT}
+    seen = {}
+    for name in os.listdir(root):
+        f = os.path.join(root, name, f'{name}.data')
+        if not os.path.exists(f):
+            continue
+        for line in open(f):
+            line = line.strip()
+            if line.startswith('#') or '=' not in line:
+                continue
+            key, val = line.split('=', 1)
+            key = key.split('.')[-1].strip()
+            if key in want:
+                got = float(val.strip())
+                assert abs(got - want[key]) <= 1e-9 * max(abs(want[key]), 1.0), (
+                    f'{name}.data: {key} = {got} but config has {want[key]}')
+                seen.setdefault(key, []).append(name)
+    assert 'salpeter_shift' in seen, 'salpeter_shift not found in any .data file'
+    # constants shared by several modules must agree with each other too
+    for key in ('alpha_accretion', 'rho_crit'):
+        assert len(seen.get(key, [])) >= 2, f'{key} appears in fewer modules than expected'
+
+
+def test_committed_data_files_carry_no_run_state():
+    """A committed .data must not assert one run's configuration: launch.install
+    rewrites data_file, dataset_ids and every use_* switch from config.Flags, so
+    a stale value in the repo looks authoritative while being ignored -- or, if
+    the install step is skipped, silently applies."""
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'likelihoods_jwst')
+    if not os.path.isdir(root):
+        return
+    bad = []
+    for name in os.listdir(root):
+        f = os.path.join(root, name, f'{name}.data')
+        if not os.path.exists(f):
+            continue
+        for i, line in enumerate(open(f), 1):
+            if line.strip().startswith('#'):
+                continue
+            if 'omegab_BBN' in line:
+                bad.append(f'{name}.data:{i} BBN prior')
+            if '/mnt/' in line or '/home/' in line:
+                bad.append(f'{name}.data:{i} absolute path')
+    assert not bad, bad
+
+
+def test_param_declares_everything_fixed():
+    """write_param_file emits BACKBONE_PARS plus extra_pars. An INHERITED
+    parameter (dsigma_MUV_dz, dlog10Mc_dz) is in neither BACKBONE_PARS nor
+    varying(), so extra_pars must carry the fixed block as well or _pin_fixed
+    has nothing to pin and the run dies at launch."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    src = open(os.path.join(root, 'src', 'launch.py')).read()
+    assert '{**fix, **var}.items()' in src, (
+        'write_param_file is given only the sampled block; an inherited '
+        'parameter would never be declared')
+
+
+def test_pinned_sigma_inherits_its_form():
+    """A pinned dsigma_MUV_dz is meaningless without the form it was fitted
+    under. Flags(sector='halpha') normalises sigma_break to 0, so without this
+    inheritance a slope fitted one-sided would be applied linearly -- 37 per
+    cent wrong in sigma at z = 6.3, silently."""
+    f = C.Flags(sector='halpha', backbone_from='uvlf_dsigB8_dustz')
+    assert f.sigma_break == 0.0, 'the halpha flags normalise it away, as intended'
+    # so launch and figures must read the SOURCE flag instead
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    lg = open(os.path.join(root, 'src', 'launch.py')).read()
+    assert "C.source_flag(flags.backbone_from, 'sigma_break'" in lg
+    fg = open(os.path.join(root, 'src', 'figures.py')).read()
+    assert "source_flag(run.flags.get('backbone_from'" in fg
+    assert hasattr(C, 'source_flag')
+
+
+def test_sigma_break_form():
+    """The one-sided form exists so that the low-z data CANNOT set the slope:
+    below the break the parameter has no effect at all. That is a structural
+    decoupling, stronger than the reduced correlation it also produces
+    (|r| with dlog10eps*/dz falls from 0.97 to 0.93)."""
+    s0, ds = 0.737, 0.20
+    # linear: acts everywhere, including below the pivot
+    assert mz.sigma_MUV_of_z(4., s0, ds, 0.) < s0
+    assert mz.sigma_MUV_of_z(9., s0, ds, 0.) > s0
+    # one-sided at 8: flat below, rising above
+    for z in (3., 5., 7.9, 8.):
+        assert mz.sigma_MUV_of_z(z, s0, ds, 8.) == s0, z
+    assert mz.sigma_MUV_of_z(12.5, s0, ds, 8.) > mz.sigma_MUV_of_z(9., s0, ds, 8.)
+    # ds = 0 reduces to a constant under EITHER form
+    for brk in (0., 8.):
+        assert mz.sigma_MUV_of_z(12.5, s0, 0., brk) == s0
+    # the floor bites and is the SAME number the modules use
+    assert mz.sigma_MUV_of_z(12.5, 0.1, -0.5, 0.) == C.SIGMA_MUV_FLOOR
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'likelihoods_jwst')
+    if not os.path.isdir(root):
+        return
+    for name in os.listdir(root):
+        d = os.path.join(root, name, f'{name}.data')
+        if not os.path.exists(d):
+            continue
+        t = open(d).read()
+        m = re.search(rf'{name}\.sigma_MUV_floor\s*=\s*([\d.]+)', t)
+        if m:
+            assert float(m.group(1)) == C.SIGMA_MUV_FLOOR, name
+            assert f'{name}.sigma_break' in t, f'{name}: floor but no sigma_break'
+
+
+def test_hst_zmin_removed():
+    """hst_zmin was implemented and then withdrawn; it must not linger in a
+    .data where launch would never set it."""
+    assert not hasattr(C.Flags(sector='uvlf'), 'hst_zmin')
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'likelihoods_jwst')
+    if not os.path.isdir(root):
+        return
+    for name in os.listdir(root):
+        for f in ('__init__.py', f'{name}.data'):
+            p_ = os.path.join(root, name, f)
+            if os.path.exists(p_):
+                assert 'zmin' not in open(p_).read(), f'{name}/{f}'
+
+
+def test_beta_extrapolation_matches_the_table():
+    """The z > 8 undusting continues the SAME relation: beta(-19.5) with the
+    blueing rate of the last tabulated interval, dbeta/dMUV held at its z = 8
+    value. Both are read from the data file, so this test pins the arithmetic
+    rather than a hardcoded number. Independent check: at MUV = -19.5 it gives
+    beta = -2.21 to -2.49 over z = 9-12.5, bracketing the median beta = -2.2
+    measured for JADES z ~ 9-12 dropouts."""
+    f = os.path.join(C.MP_DIR, 'data', 'UVLF', 'Beta_parameters.txt')
+    if not os.path.exists(f):
+        return
+    b = np.loadtxt(f, unpack=True)
+    zmax = float(b[0][-1])
+    dbdz = float((b[1][-1] - b[1][-2]) / (b[0][-1] - b[0][-2]))
+    assert abs(zmax - 8.0) < 1e-9, 'the tabulation no longer ends at z = 8'
+    assert dbdz < 0, 'beta must get BLUER with redshift'
+    for z, want in ((9.0, -2.21), (12.5, -2.49)):
+        assert abs((b[1][-1] + dbdz * (z - zmax)) - want) < 0.02, z
+    # the correction must VANISH where beta crosses the Overzier zero point
+    A0 = -(4.54 + 0.2 * np.log(10) * (2.07**2) * (0.34**2)) / 2.07
+    assert abs(A0 + 2.303) < 0.002, 'the A_UV zero point moved'
+
+
+def test_dustz_is_off_by_default_and_switchable():
+    """dustz changes the DATA, not the model, so it must be explicit: a run with
+    it on is not comparable with one without, and the tag records which."""
+    assert C.Flags(sector='uvlf').dustz is False
+    assert 'dustz' in C.make_tag(C.Flags(sector='uvlf', dustz=True))
+    assert C.Flags(sector='halpha', dustz=True) == C.Flags(sector='halpha')
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'likelihoods_jwst')
+    if not os.path.isdir(root):
+        return
+    for name in os.listdir(root):
+        ini = os.path.join(root, name, '__init__.py')
+        if not os.path.exists(ini) or 'def AUV' not in open(ini).read():
+            continue
+        src = open(ini).read()
+        assert 'self.use_dustz' in src, f'{name}: AUV ignores the switch'
+        assert 'z > 8' not in src, f'{name}: hardcoded z > 8 cut survives'
+        assert f'{name}.use_dustz' in open(
+            os.path.join(root, name, f'{name}.data')).read()
+
+
+def test_aha_prior_is_optional_and_declared():
+    """The HaLF constrains only the PRODUCT (L_Ha/SFR)_int x 10^(-0.4 A_Ha), so
+    an external anchor on A_Ha is what separates dust from calibration. It must
+    be OFF by default and recorded in the tag: a run with it is not comparable
+    with one without, and the difference between the two IS the result."""
+    assert C.Flags(sector='halpha').aha_prior is False
+    assert 'aha' in C.make_tag(C.Flags(sector='halpha', aha_prior=True))
+    assert 'aha' in C.make_tag(C.Flags(sector='joint', aha_prior=True))
+    assert C.A_HA_PRIOR_LOGSFR == C.LOGSFR_PIV_DUST, (
+        'the prior must be evaluated AT the pivot, so that it constrains the '
+        'sampled A1_dust directly rather than a derived combination')
+    # meaningless without Halpha data
+    assert C.Flags(sector='uvlf', aha_prior=True) == C.Flags(sector='uvlf')
+    # the width must stay generous: the dominant systematic is the assumed
+    # nebular-to-stellar reddening ratio, which differs by ~2x between the
+    # papers, so a tight prior would assert more than the literature supports
+    mean, sig = C.A_HA_PRIOR
+    assert 0.3 <= mean <= 0.7 and sig >= 0.25, (
+        'A_Ha prior moved off its published motivation')
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'likelihoods_jwst', 'HaLF_JWST_Z21')
+    if not os.path.isdir(root):
+        return
+    src = open(os.path.join(root, '__init__.py')).read()
+    d = open(os.path.join(root, 'HaLF_JWST_Z21.data')).read()
+    assert 'self.use_aha_prior' in src, 'the likelihood ignores the switch'
+    for a in ('use_aha_prior', 'aha_prior_mean', 'aha_prior_sigma',
+              'aha_prior_z', 'aha_prior_logsfr'):
+        assert f'HaLF_JWST_Z21.{a}' in d, f'.data does not declare {a}'
+    # the prior must ADD to the log-likelihood, not replace the chi2 term
+    assert '+ lnprior' in src
+
+
+def test_error_floors_are_declared_and_lensed_is_larger():
+    """Every lensed dataset here has published errors that OMIT the
+    magnification systematic (Bouwens+22 Table 4 footnote; Fu+25; Atek+26 quote
+    identical errors for three lensing models differing by up to 0.38 dex), so
+    they get a larger floor. The value is measured, not chosen: half the median
+    GLIMPSE model-to-model spread is 0.09 dex ~ 27 per cent."""
+    assert C.MIN_ERROR_LENSED > C.MIN_ERROR
+    assert 0.25 <= C.MIN_ERROR_LENSED <= 0.35, 'lensed floor moved off its motivation'
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'likelihoods_jwst')
+    if not os.path.isdir(root):
+        return
+    for name in sorted(os.listdir(root)):
+        ini = os.path.join(root, name, '__init__.py')
+        dat = os.path.join(root, name, f'{name}.data')
+        if not os.path.exists(ini):
+            continue
+        src, d = open(ini).read(), open(dat).read()
+        for attr in set(re.findall(r'self\.(minError\w*|lensed_ids)', src)):
+            assert f'{name}.{attr}' in d, f'{name}: reads {attr}, .data does not declare it'
+        if 'lensed_ids' in src:
+            m = re.search(rf'{name}\.minError_lensed\s*=\s*([\d.]+)', d)
+            assert m and float(m.group(1)) == C.MIN_ERROR_LENSED, (
+                f'{name}.data lensed floor disagrees with config')
+        m = re.search(rf'{name}\.minError\s*=\s*([\d.]+)', d)
+        if m:
+            assert float(m.group(1)) == C.MIN_ERROR, f'{name}.data floor != config'
+
+
+def test_one_class_configuration():
+    """There were THREE CLASS settings dicts: a dead one in config carrying the
+    key 'P_k_max_1_Mpc' (underscore -- CLASS ignores it silently), one in
+    chains used to write the .param, and one hardcoded inside
+    model.run_CLASS_z21. The last two agreed only by luck; had they drifted,
+    the sigma(M) behind the MCMC and behind every figure would have differed
+    with nothing to flag it."""
+    assert 'P_k_max_1/Mpc' in C.CLASS_ARGS, 'the CLASS key needs a slash, not _'
+    assert 'P_k_max_1_Mpc' not in C.CLASS_ARGS
+    assert C.CLASS_ARGS['output'] == 'mPk', 'stored UNQUOTED; quoting is at write time'
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ch = open(os.path.join(root, 'src', 'chains.py')).read()
+    md = open(os.path.join(root, 'src', 'model.py')).read()
+    assert 'from config import CLASS_ARGS' in ch, 'chains defines its own again'
+    assert 'CLASS_ARGS = {' not in ch
+    assert "'P_k_max_1/Mpc': 500." not in md, 'model hardcodes CLASS settings again'
+
+
+def test_parameter_tables_are_not_duplicated():
+    """chains.write_param_file emits the backbone block from chains.ASTRO_PARS
+    while the manifest records config.BACKBONE_PARS. When those were two
+    separate dicts, a prior changed in config silently did not reach the .param
+    file -- the local Halpha table still held A_piv at (-2, 4) long after the box
+    had been widened and then replaced. They must be the same object."""
+    # chains.py imports classy at module level; a fresh clone need not have a
+    # CLASS build to run the convention tests, so check the source instead when
+    # the import is unavailable.
+    try:
+        import src.chains as mt
+        assert mt.ASTRO_PARS is C.BACKBONE_PARS
+        assert not hasattr(mt, 'HA_DEC_PARS'), (
+            'a second Halpha parameter table has reappeared in chains.py')
+    except ImportError:
+        src = open(os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), 'src', 'chains.py')).read()
+        assert 'from config import BACKBONE_PARS as ASTRO_PARS' in src
+        assert 'HA_DEC_PARS = {' not in src
+
+
+def test_bbn_prior_not_declared():
+    """Removed: with cosmology fixed it is a constant offset that made the
+    reported UVLF chi2 not purely a UVLF statistic."""
+    assert 'omega_b' not in C.GAUSS_PRIORS
+
+
+# ---------------------------------------------------------------- oxygen lines
+def test_doublet_asymmetry():
+    """R3 is the [OIII]5007 line ALONE, so consumers add the unresolved-doublet
+    factor. R2 is ALREADY the [OII]3727 doublet sum, so it must NOT receive one.
+    Getting this backwards shifts a line by 0.126 dex with no error."""
+    assert abs(C.LOG_OIII_DOUBLET - np.log10(1. + 1. / 2.98)) < 1e-9
+    src = open(os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), 'src', 'model.py')).read()
+    body = src.split('def r2_direct')[1].split('def ')[0]
+    assert 'DOUBLET' not in body, 'r2_direct must not apply a doublet factor'
+
+
+def test_direct_ratio_relations_are_linear_and_pivoted():
+    a = (0.793, 0.086, -0.009)
+    b = (-0.013, 0.277, -0.156)
+    # at the pivot the relation returns its normalisation exactly
+    assert abs(mz.r3_direct(C.LOGSFR_PIV_RATIO, C.Z_PIV, *a) - a[0]) < 1e-12
+    assert abs(mz.r2_direct(C.LOGSFR_PIV_RATIO, C.Z_PIV, *b) - b[0]) < 1e-12
+    # and is linear in both regressors
+    d_sfr = mz.r3_direct(1.6, C.Z_PIV, *a) - mz.r3_direct(0.6, C.Z_PIV, *a)
+    d_z = mz.r3_direct(C.LOGSFR_PIV_RATIO, 6.0, *a) - a[0]
+    assert abs(d_sfr - a[1]) < 1e-12 and abs(d_z - a[2]) < 1e-12
+
+
+def test_direct_route_declares_its_validity_range():
+    """Unlike sanders_R3, the direct relation is linear in z with NO boundary
+    freeze. Zeus21 evaluates the model to z ~ 35, where extrapolating b2 would
+    drive R2 down by ~4 dex, so consumers must clip -- which they can only do if
+    the range is exported."""
+    assert mz.R3R2_ZRANGE[0] < 4.0 < 9.0 <= mz.R3R2_ZRANGE[1] + 0.2
+    assert mz.R3R2_SFRRANGE[0] < 0.6 < mz.R3R2_SFRRANGE[1]
+
+
+def test_sanders_coefficients_match_the_paper():
+    """Sanders+24 Table 2, retained for the metallicity route and the two-route
+    comparison. x = clip(12+log(O/H) - 8, -0.6, 0.3)."""
+    x = -0.2
+    assert abs(mz.sanders_R3(8. + x) - (0.834 - 0.072 * x - 0.453 * x**2)) < 1e-9
+    assert abs(mz.sanders_R2(8. + x) - (0.067 + 1.069 * x)) < 1e-9
+    # the clip: outside the validity window the ratio freezes. (Compared with a
+    # tolerance, not ==: 8.0 - 0.6 lands one ulp INSIDE the boundary, so exact
+    # equality with the clipped value fails for a reason that is not physics.)
+    lo, hi = mz.SANDERS_X_RANGE
+    assert abs(mz.sanders_R3(8. - 1.0) - mz.sanders_R3(8. + lo)) < 1e-12
+    assert abs(mz.sanders_R2(8. + 1.0) - mz.sanders_R2(8. + hi)) < 1e-12
+    # and the frozen value is the boundary value, not zero or NaN
+    assert np.isfinite(mz.sanders_R3(6.0)) and np.isfinite(mz.sanders_R2(9.5))
+
+
+# ---------------------------------------------------------------- pure algebra
+def test_every_attribute_a_module_reads_is_declared():
+    """Every self.X a likelihood reads must be either assigned inside the module
+    or declared in its .data. MontePython raises AttributeError otherwise --
+    minutes into a launch, after the smoke test has written files.
+
+    This is the generic form of the rename check: if __init__.py reads
+    self.use_alpha2 while the .data declares use_rdust, the name appears in
+    neither place and is caught here. A test keyed on a fixed list of switch
+    names cannot see that, because the stale name is not on the list."""
+    import ast as _ast
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'likelihoods_jwst')
+    if not os.path.isdir(root):
+        return
+    for name in sorted(os.listdir(root)):
+        ini = os.path.join(root, name, '__init__.py')
+        dat = os.path.join(root, name, f'{name}.data')
+        if not os.path.exists(ini):
+            continue
+        tree = _ast.parse(open(ini).read())
+        reads, assigned = set(), set()
+        for x in _ast.walk(tree):
+            if isinstance(x, _ast.Attribute) and isinstance(x.value, _ast.Name) \
+                    and x.value.id == 'self':
+                (assigned if isinstance(x.ctx, _ast.Store) else reads).add(x.attr)
+            elif isinstance(x, _ast.FunctionDef):
+                assigned.add(x.name)
+        declared = set(re.findall(rf'^{name}\.(\w+)', open(dat).read(), re.M))
+        # names inherited from montepython's Likelihood base class
+        BASE = {'need_cosmo_arguments', 'name', 'path', 'data_directory'}
+        missing = sorted(reads - assigned - declared - BASE)
+        assert not missing, (
+            f'{name} reads self.{missing} but they are neither assigned in the '
+            'module nor declared in its .data -- MontePython will raise '
+            'AttributeError at runtime')
+
+
+def test_install_writes_every_switch_each_module_reads():
+    """launch.install writes the .data switches inside branches keyed on the
+    module NAME. A switch in the wrong branch is written for some modules and
+    not others, and the module that misses it silently keeps the committed
+    default. That is how a pinned Halpha run evaluated an inherited sigma(z)
+    slope linearly from z = 5 instead of one-sided above z = 8.
+
+    Checking that the string appears somewhere in install() is not enough --
+    it does, in the wrong branch. So RUN install() against a recording stub and
+    look at what each module would actually receive.
+    """
+    try:
+        import src.launch as L
+    except ImportError:
+        return                    # launch imports chains, which needs classy
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    lik = os.path.join(root, 'likelihoods_jwst')
+    if not os.path.isdir(lik):
+        return
+    RUNTIME = {'use_dsigma_MUV_dz', 'sigma_break', 'z_piv_sigma', 'use_mcz',
+               'use_dustz', 'use_rdust', 'use_beta1', 'dataset_ids',
+               'use_aha_prior'}
+    written = {}
+    saved = (L._set_attr, L.shutil.copytree, L.shutil.copy, L.os.makedirs)
+
+    def rec(rootdir, name, key, value):
+        written.setdefault(name, set()).add(key)
+
+    # stub EVERY filesystem call install() makes. Stubbing only some of them
+    # made this test skip silently on a machine without the data tree -- it
+    # reported PASS while checking nothing, which is worse than failing.
+    L._set_attr = rec
+    L.shutil.copytree = lambda *a, **k: None
+    L.shutil.copy = lambda *a, **k: None
+    L.os.makedirs = lambda *a, **k: None
+    # NOT os.path.exists: config.source_has_par uses it to decide whether a
+    # manifest is readable, and faking it makes json.load fail on a file that
+    # is not there. copytree is stubbed, so a missing module is harmless.
+    try:
+        for flags in (C.Flags(sector='joint', dsig=True, sigma_break=8.),
+                      C.Flags(sector='halpha'),
+                      C.Flags(sector='uvlf', dsig=True, sigma_break=8., dustz=True)):
+            written.clear()
+            L.install(flags, verbose=False)   # NO except: a failure here is real
+            assert written, 'install() wrote nothing -- the stub is wrong'
+            for name in written:
+                f = os.path.join(lik, name, '__init__.py')
+                if not os.path.exists(f):
+                    continue
+                reads = set(re.findall(r'self\.(\w+)', open(f).read())) & RUNTIME
+                missing = sorted(reads - written[name])
+                assert not missing, (
+                    f'{C.make_tag(flags)}: {name} reads {missing} but install() '
+                    'does not write them for this module -- wrong name branch')
+    finally:
+        (L._set_attr, L.shutil.copytree, L.shutil.copy, L.os.makedirs) = saved
+
+
+def test_likelihood_modules_have_no_undefined_locals():
+    """A rename that updates a variable's assignment but not its use sites is
+    invisible until MontePython evaluates the likelihood -- which happens minutes
+    into a launch, after the smoke test has already written files. This walks
+    every function in every module and checks that each name it reads is either
+    an argument, a local, or module scope."""
+    import ast, builtins
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'likelihoods_jwst')
+    if not os.path.isdir(root):
+        return
+    SKIP = {'__file__', '__name__'}
+    for name in sorted(os.listdir(root)):
+        f = os.path.join(root, name, '__init__.py')
+        if not os.path.exists(f):
+            continue
+        tree = ast.parse(open(f).read())
+        mod = set(dir(builtins)) | SKIP
+        for x in ast.walk(tree):
+            if isinstance(x, (ast.FunctionDef, ast.ClassDef)):
+                mod.add(x.name)
+            elif isinstance(x, ast.Import):
+                mod |= {a.asname or a.name.split('.')[0] for a in x.names}
+            elif isinstance(x, ast.ImportFrom):
+                mod |= {a.asname or a.name for a in x.names}
+            elif isinstance(x, ast.Assign):
+                for t in x.targets:
+                    for y in ast.walk(t):
+                        if isinstance(y, ast.Name):
+                            mod.add(y.id)
+        for fn in [x for x in ast.walk(tree) if isinstance(x, ast.FunctionDef)]:
+            loc = {a.arg for a in fn.args.args} | {a.arg for a in fn.args.kwonlyargs}
+            used = set()
+            for y in ast.walk(fn):
+                if isinstance(y, ast.Name):
+                    (loc.add(y.id) if isinstance(y.ctx, ast.Store) else used.add(y.id))
+                elif isinstance(y, ast.arg):
+                    loc.add(y.arg)
+                elif isinstance(y, ast.Lambda):
+                    loc |= {a.arg for a in y.args.args}
+                elif isinstance(y, (ast.For, ast.comprehension, ast.NamedExpr)):
+                    t = getattr(y, 'target', None)
+                    if t is not None:
+                        for z in ast.walk(t):
+                            if isinstance(z, ast.Name):
+                                loc.add(z.id)
+                elif isinstance(y, ast.ExceptHandler) and y.name:
+                    loc.add(y.name)
+            missing = sorted(used - loc - mod)
+            assert not missing, f'{name}.{fn.name}: undefined {missing}'
+
+
+def test_scatter_uses_the_effective_slope():
+    """The HaLF mean relation BENDS where dust switches on, so the SFR
+    stochasticity must propagate through d logL/d logSFR = p_Ha - 0.4 q there,
+    not through p_Ha. Using p_Ha alone over-states the scatter by a factor 2.15
+    at the fitted q = 1.77, smearing the bright end and making those bins
+    easier to populate by upscattering than the model's own mean relation
+    allows. It was invisible until v7 because every earlier run fitted
+    A_Ha ~ 0, where the bend vanishes and the two forms agree exactly."""
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'likelihoods_jwst')
+    if not os.path.isdir(root):
+        return
+    src = open(os.path.join(root, 'HaLF_JWST_Z21', '__init__.py')).read()
+    assert 'p_eff' in src and 'f_Ha * p_eff' in src, (
+        'the HaLF scatter must use the effective slope, not p_Ha alone')
+    assert 'f_Ha * pHa * sMUV' not in src, 'the old flat-slope form survives'
+    # the decrement is evaluated at each galaxy own logSFR, NOT convolved over
+    # the mass function, so no slope correction applies there
+    dec = open(os.path.join(root, 'BalmerDec_JWST_Z21', '__init__.py')).read()
+    assert 'p_eff' not in dec, (
+        'the decrement carries no SFR propagation; a slope correction there '
+        'would be wrong')
+
+
+def test_dust_scatter_is_truncated_at_zero():
+    """A = max(0, X) with X ~ N(x, sigma_A), so the realised scatter is that of
+    a Gaussian truncated at zero: sigma_A well above the threshold, 0.584
+    sigma_A at it, and tending to zero below, where the model says every galaxy
+    is dust-free. Both likelihoods previously used sigma_A flat, which
+    over-states the scatter exactly where most of the decrement sample sits."""
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'likelihoods_jwst')
+    if not os.path.isdir(root):
+        return
+    for m in ('HaLF_JWST_Z21', 'BalmerDec_JWST_Z21'):
+        src = open(os.path.join(root, m, '__init__.py')).read()
+        assert 'def sd_A_trunc' in src, f'{m}: truncated scatter missing'
+        assert '0.4 * sigA)**2' not in src, f'{m}: flat sigma_A survives'
+    # and the limits, checked against the algebra
+    from scipy.special import erf as _erf
+
+    def sd(x, sg):
+        a = x / max(sg, 1e-8)
+        P = 0.5 * (1. + _erf(a / np.sqrt(2.)))
+        pp = np.exp(-0.5 * a * a) / np.sqrt(2. * np.pi)
+        return max(sg, 1e-8) * np.sqrt(max((a * a + 1.) * P + a * pp
+                                           - (a * P + pp)**2, 0.))
+    assert abs(sd(0., 1.) - 0.5838) < 1e-3, 'value at the threshold'
+    assert sd(5., 1.) > 0.999, 'must tend to sigma_A well above'
+    assert sd(-5., 1.) < 0.001, 'must tend to zero well below'
+
+
+def test_A_Ha_floor_and_pivot():
+    """A_Ha = max(0, A1 + q (logSFR - 1) + r (z - 5)), pivoted at logSFR = 1.
+
+    The pivot is the whole point. Defined at logSFR = 0.2 (v1-v4) the
+    normalisation could run negative at no cost; reparametrised to the threshold
+    position (v5-v6) that position could roam above the data. Here A1 IS the
+    attenuation where dust acts, and it is bounded positive."""
+    A1, q, r = 0.47, 0.83, 0.0
+    assert abs(mz.A_Ha(5., C.LOGSFR_PIV_DUST, A1, q, r) - A1) < 1e-12, (
+        'A1 must be the attenuation AT the pivot')
+    ls = np.array([-1., 0., 1., 1.9])
+    got = mz.A_Ha(5., ls, A1, q, r)
+    want = np.maximum(0., A1 + q * (ls - C.LOGSFR_PIV_DUST))
+    assert np.allclose(got, want, atol=1e-14)
+    assert np.all(got >= 0.)
+    # linear, so dA/dlogSFR is CONSTANT -- this is what stops the observed
+    # luminosity function turning over (that needs dA/ds > p_Ha/0.4 ~ 2.75)
+    d = np.diff(mz.A_Ha(5., np.array([1.2, 1.4, 1.6, 1.8]), A1, q, r)) / 0.2
+    assert np.allclose(d, q, atol=1e-12), 'the law must be LINEAR in logSFR'
+
+
+def test_no_fully_flat_prior_region():
+    """Under the previous forms a large part of the prior gave A_Ha = 0 for
+    EVERY galaxy, so all dust parameters were inert there at no likelihood cost
+    -- 42 per cent for the threshold parametrisation. With A1 > 0 and q > 0 that
+    region is empty: it would need A1 < -0.9 q."""
+    A1lo, A1hi = C.HA_PARS['A1_dust'][1], C.HA_PARS['A1_dust'][2]
+    qlo = C.HA_PARS['q_dust'][1]
+    assert A1lo >= 0., 'A1 must be bounded positive'
+    assert qlo >= 0., 'q must be bounded positive'
+    SMAX = 1.9                                  # the data reach this logSFR
+    rng = np.random.default_rng(0)
+    A1 = rng.uniform(A1lo, A1hi, 200000)
+    qq = rng.uniform(qlo, C.HA_PARS['q_dust'][2], 200000)
+    flat = np.mean(A1 + qq * (SMAX - C.LOGSFR_PIV_DUST) < 0.)
+    assert flat == 0., f'{100*flat:.1f} per cent of the prior is fully flat'
+
+
+def test_logD_model_algebra():
+    """Delta-kappa and p_Halpha cancel EXACTLY in the Halpha/Hbeta ratio, which
+    is why the decrement likelihood is decoupled from the backbone."""
+    th = dict(A1=0.47, q=0.83, r=0.0, n_att=0.939)
+    ls = np.array([-0.5, 0.5, 1.5])
+    lam = mz.LAM_RATIO ** th['n_att']
+    for b1 in (0.0, 0.05):
+        A = mz.A_Ha(6.0, ls, th['A1'], th['q'], th['r'])
+        want = np.log10(C.CASE_B_DECREMENT + b1 * (6.0 - C.Z_PIV)) \
+            + 0.4 * A * (lam - 1.)
+        got = mz.logD_model(6.0, ls, th['A1'], th['q'], th['r'],
+                            b1, th['n_att'])
+        assert np.allclose(got, want, atol=1e-14)
+
+
+def test_attenuation_curve_ratios():
+    """r_ell = (lambda_ell / lambda_Halpha)^(-n_att): every line's attenuation
+    is tied to A_Halpha by the fitted curve shape."""
+    n = 0.939
+    for lam, expect in ((4861.35, 1.326), (5007., 1.289), (3727.29, 1.701)):
+        assert abs((lam / 6562.8)**(-n) - expect) < 2e-3
+
+
+# ---------------------------------------------------------------- tag grammar
+CONFIGS = [
+    C.Flags(sector='uvlf'), C.Flags(sector='uvlf', jwst_uvlf=False),
+    C.Flags(sector='uvlf', lens_uvlf=False), C.Flags(sector='uvlf', dsig=True),
+    C.Flags(sector='halpha'), C.Flags(sector='halpha', decrement=False),
+    C.Flags(sector='halpha', lens_half=False),
+    C.Flags(sector='halpha', rdust=False, b1=False),
+    C.Flags(sector='halpha', fix_backbone=False),
+    C.Flags(sector='joint'), C.Flags(sector='joint', lens_uvlf=False),
+    C.Flags(sector='joint', lens_uvlf=False, lens_half=False),
+    C.Flags(sector='joint', dsig=True, rdust=False, b1=False),
+]
+
+
+def test_irrelevant_flags_are_normalized():
+    """Two configurations that differ only in a flag their sector cannot use
+    produce an identical run and an identical tag. run_guard compares the whole
+    Flags object against the manifest, so unless the irrelevant flag is
+    normalized it would refuse to load a chain that IS the one requested."""
+    assert C.Flags(sector='uvlf') == C.Flags(sector='uvlf', lens_half=False)
+    assert C.Flags(sector='uvlf') == C.Flags(sector='uvlf', rdust=False, b1=False)
+    assert C.Flags(sector='halpha') == C.Flags(sector='halpha', lens_uvlf=False)
+    # dsig is a backbone parameter, so it is meaningless when the backbone is
+    # pinned -- but must survive when it is not
+    assert C.Flags(sector='halpha') == C.Flags(sector='halpha', dsig=True)
+    assert C.Flags(sector='halpha', fix_backbone=False, dsig=True).dsig is True
+    # flags that DO matter must never be normalized away
+    assert C.Flags(sector='joint', lens_uvlf=False) != C.Flags(sector='joint')
+    assert C.Flags(sector='joint', dsig=True) != C.Flags(sector='joint')
+
+
+def test_tags_are_unique_per_configuration():
+    """A tag is a COMPLETE description of the configuration: two runs may share
+    a tag only if they share every flag. Chains once landed in one folder under
+    a reused tag with different data selections."""
+    seen = {}
+    for f in CONFIGS:
+        t = C.make_tag(f)
+        assert t not in seen or seen[t] == f, (
+            f'tag collision: {t} for both {seen[t]} and {f}')
+        seen[t] = f
+
+
+def test_use_nuisance_is_declared():
+    """MontePython fails at initialisation if use_nuisance names a parameter the
+    .param file does not declare. Declared = sampled + held-fixed."""
+    for f in CONFIGS:
+        decl = set(C.declared(f))
+        for e in C.experiments(f):
+            missing = [p for p in C.use_nuisance(f, e) if p not in decl]
+            assert not missing, f'{C.make_tag(f)} / {e}: undeclared {missing}'
+
+
+def test_sampled_and_fixed_are_disjoint():
+    for f in CONFIGS:
+        assert not (set(C.varying(f)) & set(C.fixed(f)))
+
+
+def test_switchable_parameters_leave_the_vector():
+    """Disabled parameters are REMOVED, not fixed at zero, so no prior volume is
+    spent on them and the proposal covariance is dimensioned correctly."""
+    on, off = C.Flags(sector='joint'), C.Flags(sector='joint', rdust=False, b1=False)
+    assert 'r_dust' in C.varying(on) and 'r_dust' not in C.varying(off)
+    assert 'beta1' in C.varying(on) and 'beta1' not in C.varying(off)
+    assert len(C.varying(off)) == len(C.varying(on)) - 2
+    d_on, d_off = C.Flags(sector='uvlf', dsig=True), C.Flags(sector='uvlf')
+    assert 'dsigma_MUV_dz' in C.varying(d_on)
+    assert 'dsigma_MUV_dz' not in C.varying(d_off)
+
+
+def test_halpha_backbone_is_fixed_by_default():
+    f = C.Flags(sector='halpha')
+    assert C.backbone_is_fixed(f)
+    assert set(C.fixed(f)) == set(C.BACKBONE_PARS)
+    assert not (set(C.varying(f)) & set(C.BACKBONE_PARS))
+    assert not C.backbone_is_fixed(C.Flags(sector='halpha', fix_backbone=False))
+
+
+def test_lensing_switches_are_independent():
+    """The variant suite found the lensed UVLF redundant but the lensed HaLF
+    (MAGNIF) NOT redundant, so the fiducial needs UVLF-lensing off with MAGNIF
+    on -- a configuration a single switch cannot express."""
+    f = C.Flags(sector='joint', lens_uvlf=False, lens_half=True)
+    ids = C.dataset_ids(f)
+    assert ids['UVLF_JWST_ST_Z21'] == [1]
+    assert ids['HaLF_JWST_Z21'] == [1, 2]
+
+
+def test_priors_are_not_binding_by_construction():
+    """A prior edge that the likelihood reaches SHAPES the marginal it was meant
+    to bound. Two edges were widened for exactly this reason; these assertions
+    stop them being narrowed again by accident."""
+    assert 'A_piv' not in C.HA_PARS, 'A_piv was retired in v5'
+    assert C.HA_PARS['A1_dust'][1] == 0.0, (
+        'A1 must be bounded positive: a negative normalisation is the flat '
+        'direction that made the previous parametrisations fail')
+    assert 's_on' not in C.HA_PARS and 'alpha1' not in C.HA_PARS, (
+        'the threshold parametrisation was replaced in v7 by the linear law '
+        'A_Ha = max(0, A1_dust + q_dust (logSFR - 1) + r_dust (z - 5))')
+    for k in ('A1_dust', 'q_dust'):
+        assert C.HA_PARS[k][1] == 0.0, (
+            f'{k} must be bounded positive: a negative value is the flat '
+            'direction that made the previous parametrisations fail')
+    assert C.HA_PARS['q_dust'][2] <= C.HA_PARS['p_Ha'][0] / 0.4 + 0.5, (
+        'the q_dust ceiling is PHYSICAL: the observed luminosity function turns '
+        'over when 0.4 q > p_Ha, so a larger box readmits the turnover '
+        'solutions the reparametrisation removed')
+    assert C.LOGSFR_PIV_DUST >= 0.8, (
+        'the dust pivot must sit where dust ACTS; at logSFR = 0.2 the '
+        'normalisation runs negative at no likelihood cost')
+    assert C.DSIG_PAR['dsigma_MUV_dz'][1] <= -0.3, (
+        'dsigma lower edge: -0.1 was binding on 33 per cent of the posterior '
+        'and redundant with sigma_MUV_floor')
+    assert C.HA_PARS['sigma_A'][1] == 0.0, 'sigma_A >= 0 is physical, not a prior'
+
+
+if __name__ == '__main__':
+    fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
+    for fn in fns:
+        fn()
+        print('PASS', fn.__name__)
+    print(f'\n{len(fns)} convention tests passed')

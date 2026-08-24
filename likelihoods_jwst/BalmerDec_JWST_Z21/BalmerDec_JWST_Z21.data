@@ -1,0 +1,19 @@
+# BalmerDec_JWST_Z21: cosmology-free decrement likelihood settings.
+# salpeter_shift = CHABRIER_TO_SALPETER (frozen modeling_tools convention).
+# MUST equal config.CHABRIER_TO_SALPETER; tests/test_conventions.py checks it.
+BalmerDec_JWST_Z21.salpeter_shift = 0.2
+# data_file: rewritten to the absolute JWST_DIR path by the step5 installer cell
+# data_file and the use_* switches are REWRITTEN AT LAUNCH by
+# src/launch.install() from config.Flags.
+BalmerDec_JWST_Z21.data_file = 'REWRITTEN_AT_LAUNCH'
+
+BalmerDec_JWST_Z21.frac_err = 0.2
+BalmerDec_JWST_Z21.natt_prior_mean  = 1.08     # R_V = 4.05, Calzetti
+BalmerDec_JWST_Z21.natt_prior_sigma = 0.45     # covers R_V = 3.1-16.4 at ~2 sigma
+BalmerDec_JWST_Z21.use_nuisance = ['A1_dust', 'q_dust', 'r_dust', 'beta1', 'n_att', 'sigma_A']
+
+# use_rdust switches r_dust, the redshift trend of the Halpha attenuation.
+# It was use_alpha2 while the parameter was alpha2; both names are retired.
+# Rewritten at launch from config.Flags.rdust.
+BalmerDec_JWST_Z21.use_rdust = True
+BalmerDec_JWST_Z21.use_beta1 = True

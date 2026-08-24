@@ -1,0 +1,3 @@
+# z_bar z_min z_max log_phistar sig log_Lstar sig alpha | FRESCO Meyer+24 Tab.3, alpha FIXED to the UVLF value. GOODS: the SAME survey as the Covelo-Paz Halpha LF we FIT, so a consistency check and NOT an independent test. Errors EXCLUDE cosmic variance. CHECK ONLY.
+  7.100   6.750   7.500   -3.930   0.590   42.880   0.460   -2.060
+  7.900   7.500   9.000   -3.920   1.360   42.780   0.880   -2.230

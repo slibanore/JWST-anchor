@@ -1,0 +1,20 @@
+# half_fu25 -- Fu et al. 2025, MAGNIF (arXiv:2503.03829) Table 3.
+# LENSED, four Hubble Frontier Fields. z ~ 4.5 and 6.3. Supplies the
+# faintest Halpha bins (logL ~ 40.3), about 1.4 dex below the blank-
+# field completeness limit.
+# CONVENTIONS. Luminosities are OBSERVED (dust-uncorrected): the model
+# forward-models attenuation. Both papers assume (H0,Om)=(70,0.3) = the
+# fiducial, so no data-level cosmology conversion; AP is applied at run
+# time. Cosmic variance IS inside the published errors -> sigma_CV = 0 in
+# the chi^2. NO 20 per cent error floor (decision 2026-07-05). All z bins
+# are top-hats: evaluate the model as a dV/dz-weighted average over
+# [z_min, z_max] (2-node GL for dz<=1.01, else 3). dlogL is the FULL bin
+# width and is non-uniform. Halpha fluxes are [NII]-free in both datasets.
+# z_eff  z_min  z_max  logL  dlogL  Phi[Mpc^-3 dex^-1]  sigma_Phi
+ 4.50  4.18  4.95  40.80  1.00  2.34423e-02  1.29547e-02
+ 4.50  4.18  4.95  41.55  0.50  4.89779e-03  1.35331e-03
+ 4.50  4.18  4.95  42.05  0.50  2.88403e-03  7.30480e-04
+ 4.50  4.18  4.95  42.55  0.50  8.51138e-04  2.74374e-04
+ 6.30  6.00  6.62  41.70  0.50  3.46737e-03  2.79437e-03
+ 6.30  6.00  6.62  42.20  0.50  6.02560e-04  3.05238e-04
+ 6.30  6.00  6.62  42.70  0.50  4.46684e-04  2.15991e-04

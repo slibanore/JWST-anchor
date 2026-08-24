@@ -1,0 +1,49 @@
+# HaLF_JWST_Z21: constants (zeus21-v2 backbone values) + Ha-sector settings.
+HaLF_JWST_Z21.rho_crit = 276932671674.0864
+HaLF_JWST_Z21.kappaUV = 1.15e-28
+HaLF_JWST_Z21.MpcToKm = 3.086e19
+HaLF_JWST_Z21.yrTos = 3.154e7
+HaLF_JWST_Z21.alpha_accretion = 0.79
+HaLF_JWST_Z21.AST = 0.3222
+HaLF_JWST_Z21.aST = 0.707
+HaLF_JWST_Z21.pST = 0.3
+HaLF_JWST_Z21.deltaST = 1.686
+HaLF_JWST_Z21.z_max_pk = 14.
+# data_file, dataset_ids and every use_* switch are REWRITTEN AT LAUNCH by
+# src/launch.install() from config.Flags. The values below are neutral
+# defaults so that a committed file never asserts one run's configuration.
+HaLF_JWST_Z21.data_file = 'REWRITTEN_AT_LAUNCH'
+
+# external anchor on <A_Halpha>; rewritten at launch from config.Flags
+HaLF_JWST_Z21.use_aha_prior = False
+HaLF_JWST_Z21.aha_prior_mean = 0.47
+HaLF_JWST_Z21.aha_prior_sigma = 0.30
+# = Z_PIV, so the prior constrains the SAMPLED A1_dust exactly
+HaLF_JWST_Z21.aha_prior_z = 5.0
+HaLF_JWST_Z21.aha_prior_logsfr = 1.0
+
+HaLF_JWST_Z21.dkappa_prior_sigma = 0.3
+HaLF_JWST_Z21.use_nuisance = ['A1_dust', 'q_dust', 'r_dust', 'alphastar', 'betastar', 'dkappa', 'dlog10epsstardz', 'dsigma_MUV_dz', 'f_Ha', 'log10_Mc', 'log10_epsstar', 'p_Ha', 'sigma_A', 'sigma_MUV']
+
+# switches Mc(z); rewritten at launch from config.Flags
+HaLF_JWST_Z21.use_mcz = False
+
+HaLF_JWST_Z21.use_dsigma_MUV_dz = False
+# 0 = linear sigma(z) about z_piv_sigma; > 0 = one-sided above
+# that redshift. Rewritten at launch from config.Flags.
+HaLF_JWST_Z21.sigma_break = 0.0
+
+HaLF_JWST_Z21.z_piv_sigma = 5.0
+HaLF_JWST_Z21.sigma_MUV_floor = 0.05
+# use_rdust switches r_dust, the redshift trend of the Halpha attenuation.
+# It was use_alpha2 while the parameter was alpha2; both names are retired.
+# Rewritten at launch from config.Flags.rdust.
+# minimum fractional error on Phi, as in the UVLF modules
+HaLF_JWST_Z21.minError = 0.20
+HaLF_JWST_Z21.minError_lensed = 0.30
+HaLF_JWST_Z21.lensed_ids = [2]
+
+HaLF_JWST_Z21.use_rdust = True
+
+# --- lensed-data selection (v2): 1 = Covelo-Paz+25 blank, 2 = MAGNIF lensed ---
+HaLF_JWST_Z21.dataset_ids = [1, 2]

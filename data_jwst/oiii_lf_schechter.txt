@@ -1,0 +1,5 @@
+# z_bar z_min z_max log_phistar sig log_Lstar sig alpha dset | dset 2 = FRESCO Meyer+24 Tab.3 (alpha FIXED to the UVLF value), 3 = COSMOS-3D Tab.1 (alpha FREE). OBSERVED. CHECK ONLY.
+  7.100   6.750   7.500   -3.930   0.590   42.880   0.460   -2.060   2
+  7.900   7.500   9.000   -3.920   1.360   42.780   0.880   -2.230   2
+  7.090   6.750   7.500   -4.100   0.490   43.090   0.270   -1.920   3
+  7.900   7.500   9.050   -4.300   0.650   42.980   0.360   -1.880   3

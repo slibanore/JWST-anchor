@@ -1,0 +1,29 @@
+# uvlf_bouwens22 -- Bouwens et al. 2022 (arXiv:2205.11526) Table 4.
+# LENSED, Hubble Frontier Fields, z ~ 3.8 and 4.9. Cosmic-variance terms
+# (26 per cent / 18 per cent, their Sec. 3.3.2) ADDED to the published
+# errors here. Magnification-map systematics are NOT included by the
+# authors (their footnote a) and are not modelled. Evaluate at z_eff
+# (selection-weighted), NOT as a window average.
+# CONVENTIONS. Values are as published, converted only where stated below.
+# NOT applied here (the likelihood does it): Overzier(2011) undusting via
+# beta(z,MUV); Alcock-Paczynski from the papers (H0,Om)=(70,0.3) to the
+# sampled cosmology; the 20 per cent minimum fractional error floor.
+# z_eff  z_min  z_max  MUV  dMUV  Phi[Mpc^-3 mag^-1]  sigma_Phi
+ 3.80  2.50  5.00  -18.75  0.50  5.00000e-03  2.14009e-03
+ 3.80  2.50  5.00  -18.25  0.50  7.50000e-03  2.86575e-03
+ 3.80  2.50  5.00  -17.75  0.50  1.10000e-02  4.14483e-03
+ 3.80  2.50  5.00  -17.25  0.50  2.50000e-02  8.84590e-03
+ 3.80  2.50  5.00  -16.75  0.50  9.40000e-03  6.66432e-03
+ 3.80  2.50  5.00  -16.25  0.50  3.00000e-02  2.14672e-02
+ 3.80  2.50  5.00  -15.75  0.50  6.30000e-02  5.35659e-02
+ 3.80  2.50  5.00  -15.25  0.50  9.00000e-02  9.78395e-02
+ 3.80  2.50  5.00  -13.75  0.50  9.30000e-01  2.21325e+00
+ 4.90  4.00  6.00  -18.75  0.50  1.60000e-03  5.77013e-04
+ 4.90  4.00  6.00  -18.25  0.50  3.20000e-03  1.06854e-03
+ 4.90  4.00  6.00  -17.75  0.50  3.40000e-03  1.43685e-03
+ 4.90  4.00  6.00  -17.25  0.50  9.00000e-03  3.94771e-03
+ 4.90  4.00  6.00  -16.75  0.50  1.40000e-02  8.38751e-03
+ 4.90  4.00  6.00  -16.25  0.50  1.30000e-02  1.32089e-02
+ 4.90  4.00  6.00  -15.75  0.50  2.90000e-02  3.53871e-02
+ 4.90  4.00  6.00  -14.75  0.50  1.60000e-01  2.41722e-01
+ 4.90  4.00  6.00  -14.25  0.50  1.90000e-01  4.11424e-01

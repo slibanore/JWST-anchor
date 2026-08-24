@@ -1,0 +1,39 @@
+# UVLF_JWST_ST_Z21: constants (zeus21-v2 values; ST identical to GALLUMI).
+# No BBN prior here -- it lives in the HST module. AP data frame: (0.3, 0.7).
+UVLF_JWST_ST_Z21.c = 299792.458
+UVLF_JWST_ST_Z21.rho_crit = 276932671674.0864
+UVLF_JWST_ST_Z21.kappaUV = 1.15e-28
+UVLF_JWST_ST_Z21.MpcToKm = 3.086e19
+UVLF_JWST_ST_Z21.yrTos = 3.154e7
+UVLF_JWST_ST_Z21.alpha_accretion = 0.79
+UVLF_JWST_ST_Z21.AST = 0.3222
+UVLF_JWST_ST_Z21.aST = 0.707
+UVLF_JWST_ST_Z21.pST = 0.3
+UVLF_JWST_ST_Z21.deltaST = 1.686
+UVLF_JWST_ST_Z21.h_fid = 0.7
+UVLF_JWST_ST_Z21.Omega_m_fid = 0.3
+UVLF_JWST_ST_Z21.use_nuisance = ['alphastar', 'betastar', 'dlog10epsstardz', 'dsigma_MUV_dz', 'log10_Mc', 'log10_epsstar', 'sigma_MUV']
+
+# The use_* switches and dataset_ids are REWRITTEN AT LAUNCH by
+# src/launch.install() from config.Flags. The values below are neutral
+# defaults: a committed file must never assert one run's configuration.
+# switches Mc(z); rewritten at launch from config.Flags
+# error floors on Phi; lensed sets omit the magnification systematic
+UVLF_JWST_ST_Z21.minError = 0.20
+UVLF_JWST_ST_Z21.minError_lensed = 0.30
+UVLF_JWST_ST_Z21.lensed_ids = [2, 3]
+
+# extrapolate the beta tabulation above z = 8 to undust the
+# JWST-era data; rewritten at launch from config.Flags
+UVLF_JWST_ST_Z21.use_dustz = False
+
+UVLF_JWST_ST_Z21.use_mcz = False
+
+UVLF_JWST_ST_Z21.use_dsigma_MUV_dz = False
+# 0 = linear sigma(z) about z_piv_sigma; > 0 = one-sided above
+# that redshift. Rewritten at launch from config.Flags.
+UVLF_JWST_ST_Z21.sigma_break = 0.0
+
+UVLF_JWST_ST_Z21.z_piv_sigma = 5.0
+UVLF_JWST_ST_Z21.sigma_MUV_floor = 0.05
+UVLF_JWST_ST_Z21.dataset_ids = [1, 2, 3]
