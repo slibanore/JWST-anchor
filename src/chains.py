@@ -400,6 +400,27 @@ def wstats(x, w):
     return mu, np.sqrt(np.average((x - mu) ** 2, weights=w))
 
 
+def wquant(x, w, q):
+    """Weighted quantile of a chain column.
+
+    ONE implementation. Notebooks 03, 04 and 06 each defined a local `wq`, and
+    deleting one of those cells took the helper with it -- which is how the
+    notebook-04 dust cell came to reference a name that no longer existed.
+    `summarize` uses this too, so the summary table and any cell that quotes a
+    derived quantity are computing the same thing.
+
+    Note this is the LINEAR-INTERPOLATION form on the cumulative weight, which
+    is what the papers quote. `_wpct` below is a different estimator -- it
+    expands by integer multiplicity and calls np.percentile -- and is used only
+    inside mp_report. They agree to well under a sampling error; they are not
+    the same function, and neither should be edited to look like the other.
+    """
+    x = np.asarray(x, dtype=float)
+    i = np.argsort(x)
+    cw = np.cumsum(np.asarray(w, dtype=float)[i])
+    return float(np.interp(q, cw / cw[-1], x[i]))
+
+
 def wcorr(x, y, w):
     mx, my = np.average(x, weights=w), np.average(y, weights=w)
     cov = np.average((x - mx) * (y - my), weights=w)
@@ -586,9 +607,7 @@ def summarize(d, cols, names, flags, out=None, fixed=None,
     pr = varying(flags)
 
     def wq(x, q):
-        i = np.argsort(x)
-        cw = np.cumsum(w[i])
-        return float(np.interp(q, cw / cw[-1], x[i]))
+        return wquant(x, w, q)
 
     print(f'{label:18s} {"median":>9s} {"+":>7s} {"-":>7s} {"95% up":>9s} '
           f'{"95% low":>9s} {"edge lo":>8s} {"edge hi":>8s}  suggested')
