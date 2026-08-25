@@ -22,6 +22,7 @@ Design rules
 """
 from __future__ import annotations
 
+import functools
 import glob
 import hashlib
 import math
@@ -114,27 +115,28 @@ ALPHA_ACCRETION = 0.79    # exponential accretion, dMh/dz = -0.79 Mh
 R3R2_ZRANGE = (3.8, 8.9)
 R3R2_SFRRANGE = (-1.5, 2.5)
 
-# Doublet asymmetry, easy to get wrong: R3 is the 5007 line ALONE (so the
-# unresolved-doublet factor applies downstream), R2 is ALREADY the lambda-3727
-# doublet sum in the calibration data (so it must NOT receive one).
-# [OIII]4959/5007 = 1/2.98 (Storey & Zeippen 2000), so the unresolved doublet is
-# 1 + 1/2.98 times the 5007 line. Written as the EXPRESSION, not a rounded
-# literal: the previous value 0.12583 was high by 1.6e-4 dex.
 # Error floors on Phi, applied inside the likelihood modules.
 #   MIN_ERROR        blank-field: the GALLUMI/Bouwens+21 convention.
 #   MIN_ERROR_LENSED lensed data: the published errors of every lensed set here
 #     omit the magnification systematic -- Bouwens+22 state it explicitly for
 #     their Table 4, Fu+25 for MAGNIF, and Atek+26 quote IDENTICAL errors for
-#     three lensing models that disagree by up to 0.38 dex. The GLIMPSE
-#     model-to-model spread has median 0.18 dex; that is the full range over
-#     three models, so the 1-sigma equivalent is about half, 0.09 dex ~ 27 per
-#     cent. 0.30 is that number rounded, i.e. measured rather than chosen.
+#     three lensing models that disagree by up to 0.38 dex.
+#
+#     ARITHMETIC, corrected 2026-08-24. The GLIMPSE model-to-model spread has
+#     median 0.18 dex over three models; taking half of that as the 1-sigma
+#     equivalent gives 0.09 dex, which is a FRACTIONAL error of
+#     ln(10) * 0.09 = 0.21, i.e. 21 per cent -- NOT 27 per cent, as this comment
+#     and both papers previously stated. 21 per cent rounds to the blank-field
+#     floor, so the measurement alone does not motivate a larger one.
+#
+#     0.30 is therefore a deliberate round-UP, and must be described as such:
+#     it covers the GLIMPSE spread (the only lensed systematic anyone here has
+#     quantified) with margin for Bouwens+22 and Fu+25, whose magnification
+#     systematics are stated to be absent from their errors but are never
+#     quantified at all. Informed by a measurement, chosen conservatively.
 MIN_ERROR = 0.20
 MIN_ERROR_LENSED = 0.30
 
-# Floor on sigma_MUV(z), matching the likelihood modules' sigma_MUV_floor.
-# ONE definition: the modules read it from their .data, and
-# tests/test_conventions.py checks the two agree.
 # Optional external anchor on the Halpha attenuation.
 #   The HaLF alone cannot separate dust from the Halpha-SFR calibration: the
 #   observed luminosity constrains only the PRODUCT
@@ -162,11 +164,20 @@ MIN_ERROR_LENSED = 0.30
 NATT_PRIOR = (1.08, 0.45)          # (mean, sigma) on n_att
 
 A_HA_PRIOR = (0.47, 0.30)          # (mean, sigma) in magnitudes
-A_HA_PRIOR_Z = 5.0                 # median redshift of the Covelo-Paz sample
-#   Set to Z_PIV so the prior constrains the SAMPLED A1_dust exactly. At
-#   any other redshift it would constrain A1 + r_dust (z - 5), a
-#   combination, which is valid but not the clean anchor intended.
-A_HA_PRIOR_LOGSFR = 1.0            # median logSFR of the HaLF-contributing bins
+#   A_HA_PRIOR_Z / _LOGSFR are the point at which the model's A_Ha is evaluated
+#   for the comparison. Both are set to the PIVOTS, and that is the whole reason:
+#   at (LOGSFR_PIV_DUST, Z_PIV) the prior constrains the SAMPLED A1_dust exactly,
+#   whereas at any other point it would constrain the combination
+#   A1 + q_dust (logSFR - 1) + r_dust (z - 5), which is valid but is not the
+#   clean anchor intended.
+#   NOT the Covelo-Paz sample medians, and an earlier comment here wrongly said
+#   so. Their LF sample (2409.17241 Sec. 4.2, Table 3) has a number-weighted
+#   median redshift in the z ~ 4.45 bin and a median logSFR near 0.89; evaluating
+#   at (1.0, 5.0) instead shifts the model's A_Ha at the anchor by about
+#   -0.08 mag, roughly a quarter of the 0.30 mag prior width. The papers must
+#   state the pivot reason, not a coincidence-of-medians reason.
+A_HA_PRIOR_Z = 5.0                 # = Z_PIV
+A_HA_PRIOR_LOGSFR = 1.0            # = LOGSFR_PIV_DUST
 
 # Pivot of the Halpha dust law, in log10 SFR. Deliberately 1.0 rather than the
 # 0.2 used until v6: the normalisation must be defined where dust ACTS, or it can
@@ -174,15 +185,70 @@ A_HA_PRIOR_LOGSFR = 1.0            # median logSFR of the HaLF-contributing bins
 # their median A_Ha = 0.47 mag, so the sampled normalisation is directly their
 # published quantity.
 LOGSFR_PIV_DUST = 1.0
-#   NOTE two DIFFERENT SFR pivots coexist, deliberately:
-#     LOGSFR_PIV_HA   = 0.2  pivot of the L(SFR) power law, at the HaLF's median
-#     LOGSFR_PIV_DUST = 1.0  pivot of the attenuation, where dust ACTS
-#   They are not interchangeable. p_Ha is defined about the first, A1_dust about
-#   the second.
+#   NOTE THREE DIFFERENT SFR pivots coexist, deliberately (this note said "two"
+#   until 2026-08-24 and omitted the ratio pivot, which is the one most likely
+#   to be confused with the others because it is the only one used by two
+#   sectors):
+#     LOGSFR_PIV_HA    = 0.2  pivot of the L(SFR) power law, at the HaLF's median
+#     LOGSFR_PIV_RATIO = 0.6  pivot of R3/R2 AND of the Z-SFR relation
+#     LOGSFR_PIV_DUST  = 1.0  pivot of the attenuation, where dust ACTS
+#   They are not interchangeable. p_Ha is defined about the first, a0/b0/Z0
+#   about the second, A1_dust about the third.
 
+# Floor on sigma_MUV(z), matching the likelihood modules' sigma_MUV_floor.
+# ONE definition: the modules read it from their .data, and
+# tests/test_conventions.py checks the two agree.
 SIGMA_MUV_FLOOR = 0.05
 
+# Doublet asymmetry, easy to get wrong: R3 is the 5007 line ALONE (so the
+# unresolved-doublet factor applies downstream), R2 is ALREADY the lambda-3727
+# doublet sum in the calibration data (so it must NOT receive one).
+# [OIII]4959/5007 = 1/2.98 (Storey & Zeippen 2000), so the unresolved doublet is
+# 1 + 1/2.98 times the 5007 line. Written as the EXPRESSION, not a rounded
+# literal: the previous value 0.12583 was high by 1.6e-4 dex.
 LOG_OIII_DOUBLET = math.log10(1. + 1. / 2.98)
+
+# Rest wavelengths, Angstrom. ONE definition: these were previously forked four
+# ways -- src/forecast.LAM (5006.84), src/figures.tab_derived's local LAM (5007.),
+# src/model.LAM_OIII_HA (5006.84) and tests/test_conventions (5007.). The spread
+# is numerically negligible (3e-5 dex in the attenuation ratio), which is exactly
+# why it survived: nothing could ever fail because of it.
+LAM = {'Ha': 6562.8, 'Hb': 4861.35, 'OIII': 5006.84, 'OIII5007': 5006.84,
+       'OII': 3727.29}
+
+
+def att_ratio(line: str, n_att: float) -> float:
+    """r_ell = (lambda_ell / lambda_Halpha)^(-n_att).
+
+    The factor by which line `line` is attenuated relative to Halpha, so that
+    A_ell = A_Ha * att_ratio(line, n_att). Bluer lines give r > 1.
+    ONE definition, so the four former copies cannot drift.
+    """
+    return (LAM[line] / LAM['Ha']) ** (-n_att)
+
+
+# ============================================================================
+# 3b. Prior-edge occupancy: TWO bands, deliberately, and now named apart
+# ============================================================================
+# Both were called "edge" and both printed as `edge_lo`/`edge_hi`, with
+# different tolerances in three different places -- chains.mp_report used 5 per
+# cent of the prior span, notebook 03 and figures.tab_posterior used 2 per cent
+# as a bare literal. The two numbers answer different questions and are both
+# wanted; what was wrong is that nothing said so, and betastar's occupancy could
+# be read as 6.3 per cent or 2.6 per cent depending on which report you had open.
+#
+#   EDGE_FRAC_REPORT  the DIAGNOSTIC band. mp_report counts weight within this
+#                     fraction of the prior range at each end and flags
+#                     'WALL?' above half of it. A wide band catches a tail the
+#                     likelihood has not closed even when it has not reached the
+#                     boundary itself.
+#   EDGE_FRAC_QUOTE   the QUOTING rule. Above this fraction the parameter is
+#                     reported as a one-sided 95 per cent limit instead of
+#                     median +- sigma, because a posterior piled on a boundary
+#                     is a bound and quoting it symmetrically implies a
+#                     detection the data do not support.
+EDGE_FRAC_REPORT = 0.05
+EDGE_FRAC_QUOTE = 0.02
 
 
 # ============================================================================
@@ -221,6 +287,18 @@ class Flags:
     #   so this is the switch that decides whether an EXTERNAL constraint is
     #   imposed. Off by default: the paper should show both, because the
     #   difference between them is what the external anchor buys.
+    dkappa_prior: bool = False   # Gaussian prior on dkappa (see DKAPPA_PRIOR)
+    #   ADDED 2026-08-24, and it is a CHANGE OF BASELINE, not a new option.
+    #   Until now the HaLF likelihood applied this Gaussian UNCONDITIONALLY,
+    #   with its width living only in the installed .data -- config could not
+    #   change it, launch.install never wrote it, no test pinned it, and no tag
+    #   recorded it. Against a dkappa posterior of width ~0.15 an N(0, 0.3) is
+    #   BINDING, so every statement about xi_ion (1 - f_esc) was conditioned on
+    #   a prior neither paper mentioned.
+    #   Off by default: the external A1_dust anchor (aha_prior) is what breaks
+    #   the dkappa-A1 degeneracy, so this should be shown to be unnecessary
+    #   rather than relied on. A run with it is not comparable with one without,
+    #   hence the tag token.
     dustz: bool = False        # undust the z > 8 UVLF by extrapolating beta(z)
     #   The beta tabulation (Bouwens+14) ends at z = 8, so with dustz = False the
     #   data are undusted below z = 8 and NOT above it, while the model predicts
@@ -251,9 +329,9 @@ class Flags:
         force = {}
         if not self.dsig:              # the break describes a parameter that is
             force['sigma_break'] = 0.0  # not being sampled
-        if self.sector == 'uvlf':
-            force['aha_prior'] = False          # no Halpha data in this run                 # no Halpha data in this run
-            force.update(lens_half=True, rdust=True, b1=True, decrement=True,
+        if self.sector == 'uvlf':               # no Halpha data in this run
+            force.update(aha_prior=False, dkappa_prior=False,
+                         lens_half=True, rdust=True, b1=True, decrement=True,
                          fix_backbone=True, backbone_from='uvlf')
         if self.sector == 'halpha':               # no UVLF data in this run
             force.update(lens_uvlf=True, jwst_uvlf=True, hst_uvlf=True,
@@ -285,6 +363,9 @@ def make_tag(f: Flags) -> str:
     if f.sector in ('halpha', 'joint'):
         # the anchor applies to the Halpha sector, so the token belongs here
         parts += ['aha'] if f.aha_prior else []
+        # the dkappa Gaussian likewise: it lives in the HaLF likelihood, and a
+        # run with it is not comparable with one without
+        parts += ['dkprior'] if f.dkappa_prior else []
         parts += [] if f.lens_half else ['nolensHa']
         parts += [] if f.rdust else ['nordust']
         parts += [] if f.b1 else ['nob1']
@@ -302,6 +383,14 @@ def make_tag(f: Flags) -> str:
 def dataset_ids(f: Flags) -> dict:
     return {'UVLF_JWST_ST_Z21': [1, 2, 3] if f.lens_uvlf else [1],
             'HaLF_JWST_Z21': [1, 2] if f.lens_half else [1]}
+
+
+# WHICH dataset ids are lensed, and therefore receive MIN_ERROR_LENSED rather
+# than MIN_ERROR. Defined here rather than only in the .data files: the ids and
+# the floors are one convention, and splitting them across three files is how
+# "dataset 3 is GLIMPSE" once disagreed with "dataset 4 is GLIMPSE" in a header.
+LENSED_IDS = {'UVLF_JWST_ST_Z21': [2, 3],     # 2 = Bouwens+22 HFF, 3 = GLIMPSE
+              'HaLF_JWST_Z21': [2]}           # 2 = MAGNIF (Fu+25)
 
 
 def experiments(f: Flags) -> list:
@@ -367,28 +456,54 @@ HA_PARS = {
     #   q_dust   mag per dex: 0.83 for A_UV (Overzier), ~0.7 (Garn & Best 2010)
     #   r_dust   mag per unit z
     'A1_dust': (0.45, 0.0, 5.0, 0.12, 1),
-    'q_dust':  (0.75, 0.0, 3.0, 0.15, 1),
-    'r_dust':  (0.0, -1.0, 1.0, 0.08, 1),
-    # dson_dz replaces alpha2 (v6). The threshold moves as
-    #   logSFR_thr(z) = s_on + dson_dz (z - 5),
-    # so dson_dz is a shift in dex per unit redshift and is INDEPENDENT of
-    # alpha1's scale. alpha2 was not: alpha2 = -alpha1 * dson_dz, so when alpha1
-    # doubled the same physical trend needed twice the alpha2 and hit the wall
-    # (6.1% at -2), silently halving the inferred evolution (0.147 -> 0.088).
-    # Range: dson_dz = 1 would move the threshold 3 dex over z = 5-8, far beyond
-    # anything the data permit; negative values (threshold falling with z) stay
-    # reachable.
-    'r_dust': (0.0, -1.0, 1.0, 0.05, 1),
+    # q_dust CEILING WIDENED 3.0 -> 5.0 (2026-08-24). The old ceiling was
+    # BINDING: 6 per cent of the baseline posterior sat within 2 per cent of it
+    # (mp_report edge_hi = 0.060, flagged WALL?), while the paper quoted
+    # q = 1.87 +- 0.66 as a symmetric measurement.
+    #   Its stated justification -- that a wider box "readmits the turnover
+    # solutions the reparametrisation removed" -- does not hold. The observed
+    # luminosity function turns over when 0.4 q > p_Ha, i.e. q > 2.5 p_Ha, and
+    # p_Ha is SAMPLED over (0.3, 2.0). So the turnover was already reachable
+    # inside the old box for any p_Ha < 1.2; the ceiling at 3.0 never prevented
+    # it. The model does in fact turn over in the fitted range, and that is
+    # REPORTED as a finding (the brightest HaLF bins can only be populated by
+    # upward scatter) rather than excluded. A prior must not forbid a regime the
+    # analysis then discusses.
+    #   5.0 puts the ceiling about 2 sigma above the old 84th percentile, so the
+    # tail is closed by the data rather than by the box. If the re-run still
+    # piles against 5.0, THAT is a result and must be reported as a bound.
+    'q_dust':  (0.75, 0.0, 5.0, 0.15, 1),
+    # r_dust: the redshift trend of A_Ha, magnitudes per unit z. Range: +-1 mag
+    # per unit z is far beyond anything the z = 4.5-6.3 HaLF data support, and
+    # negative values (less dust at higher z) stay reachable.
+    #   This key was DUPLICATED in this dict until 2026-08-24, once with
+    # proposal sigma 0.08 and once with 0.05. Python kept the second, so 0.05 is
+    # what every existing chain used (confirmed against the baseline manifest);
+    # the range and start were identical, so no posterior was affected. The
+    # stale comment block that sat between the two literals described dson_dz
+    # and alpha2, both retired in v7.
+    'r_dust':  (0.0, -1.0, 1.0, 0.05, 1),
     'sigma_A': (0.4, 0.0, 2.0, 0.15, 1),
 }
 DEC_PARS = {
     'beta1': (0.0, -0.2, 0.2, 0.05, 1),
     'n_att': (1.08, 0.25, 2.5, 0.15, 1),
 }
-# Gaussian priors imposed inside the likelihoods (NOT on omega_b: the BBN term
-# was removed, since with cosmology fixed it contributed only a constant offset
-# of 0.021 to the UVLF chi2 and made that number not purely a UVLF statistic).
-GAUSS_PRIORS = {'dkappa': (0.0, 0.3), 'n_att': (1.2, 0.3)}
+# Gaussian prior on the Halpha calibration offset, imposed inside the HaLF
+# likelihood and switched by Flags.dkappa_prior.
+#
+# REPLACES the dict GAUSS_PRIORS (deleted 2026-08-24), which was a SHADOW
+# definition: it held {'dkappa': (0.0, 0.3), 'n_att': (1.2, 0.3)} while the live
+# n_att prior was NATT_PRIOR = (1.08, 0.45) written by launch.install. Nothing
+# read either of its entries -- the only reference anywhere was a test asserting
+# that 'omega_b' was absent from it, which guards the BBN prior in the one place
+# the BBN prior never lived. The methodology note quoted the dead values.
+#
+# The dkappa width is unchanged at 0.3, so a run with dkappa_prior=True
+# reproduces the old unconditional behaviour exactly. What changes is that it is
+# now OFF by default, written from here by launch.install, recorded in the tag,
+# and pinned by tests/test_conventions.py.
+DKAPPA_PRIOR = (0.0, 0.3)          # (mean, sigma) on dkappa, in dex
 
 
 # Nuisance parameters each likelihood module declares it needs. MontePython
@@ -515,6 +630,24 @@ def declared(f: Flags) -> dict:
 
 
 # ============================================================================
+# 4b. THE BASELINE, defined once
+# ============================================================================
+# Written out by hand in notebooks 02 and 06 and referenced by tag string in 04
+# and 05 until 2026-08-24. Notebook 05 read `dustz` from the baseline CHAIN
+# MANIFEST, which meant deleting the chains silently changed the ratio sector's
+# SFR scale -- a configuration choice must not depend on a run existing.
+BASELINE_UVLF = Flags(sector='uvlf', hst_uvlf=True, jwst_uvlf=True,
+                      lens_uvlf=False, mcz=False, dsig=True, sigma_break=8.0,
+                      dustz=True)
+BASELINE_HALPHA = Flags(sector='halpha', lens_half=True, decrement=True,
+                        rdust=True, b1=True, aha_prior=True, fix_backbone=True,
+                        backbone_from=make_tag(BASELINE_UVLF))
+BASELINE_JOINT = Flags(sector='joint', hst_uvlf=True, jwst_uvlf=True,
+                       lens_uvlf=False, lens_half=True, mcz=False, dsig=True,
+                       sigma_break=8.0, dustz=True, decrement=True,
+                       rdust=True, b1=True, aha_prior=True, dkappa_prior=False)
+
+# ============================================================================
 # 5. Draws-file header grammar (one format for every decoupled sector)
 # ============================================================================
 # The Z-SFR and R3/R2 sectors both write posterior draws consumed elsewhere.
@@ -627,6 +760,27 @@ def run_guard(tag: str, f: Flags, force: bool = False,
 # Values the rebuilt pipeline must reproduce. Sources are the runs documented in
 # REORGANIZATION.md section 3; tolerances are what a correct reimplementation
 # should achieve, NOT the statistical uncertainty.
+# WHAT BELONGS HERE. Only quantities that are FIXED by the data files and the
+# transcription -- row counts, dataset splits, closure identities. Those are
+# reproducible on a fresh clone with no chain and no fit, which is what makes
+# them regression references.
+#
+# WHAT WAS REMOVED (2026-08-24). Five entries were POSTERIOR values quoted as if
+# they were references, read by no test, and stale:
+#   r3r2              a 9-key dict for a 10-parameter fit: no 'aq', and the key
+#                     'rdust' where 'a2' was meant (the R3 redshift slope). Its
+#                     values were the superseded pre-aq fit.
+#   sigma_line_median
+#   p_eff_median      both computed with A_Ha = 0, i.e. before the v7 dust
+#                     parametrisation. p_eff was 1.158-1.435 against 0.44-0.59
+#                     in the current model -- wrong by a factor ~2.5, sitting in
+#                     the file that is supposed to be the single source of truth.
+#   zsfr              posterior of the metallicity sector.
+#   hmf_interp_dev    a measured property of the zeus21 interpolation, not of
+#                     these data files.
+# If any of them is wanted as a regression target again, it must be regenerated
+# from the new chains AFTER the re-run and re-added with a test that reads it.
+# A reference value no test reads is worse than no reference value.
 REGRESSION = dict(
     nakajima_rows=183,
     uvlf_hst_points_all=61,      # the hstonly variant fits all z
@@ -635,13 +789,37 @@ REGRESSION = dict(
     nakajima_r23_closure_median=(0.014, 0.002),
     nakajima_flag_split=(109, 74),
     uvlf_hst_points=51, uvlf_jwst_points=53, half_points=21,
-    hmf_interp_dev={6.0: 0.0207, 10.0: 0.0442, 12.0: 0.0600},
-    zsfr=dict(Z0=7.8364, Z1=0.3412, Z2=-0.04863),
-    r3r2=dict(a0=0.793, a1=0.086, rdust=-0.009, b0=-0.013, b1=0.277, b2=-0.156,
-              sigma_int_R3=0.119, sigma_int_R2=0.237, rho=0.005),
-    sigma_line_median=dict(Ha=0.334, Hb=0.341, OIII=0.382, OII=0.485),
-    p_eff_median=dict(Ha=1.158, Hb=1.158, OIII=1.243, OII=1.435),
 )
+
+
+# ============================================================================
+# 7b. Quantities measured FROM the data files by notebook 01
+# ============================================================================
+@functools.lru_cache(maxsize=None)
+def data_fact(key: str):
+    """A number notebook 01 measured from the data and recorded in its manifest.
+
+    Used for constants that must equal a property of the data rather than a
+    choice -- currently only `z_dec_max`, the last redshift the Balmer-decrement
+    sample reaches, which is where beta1's redshift trend must be frozen when
+    the forecast evaluates the model beyond the fitted range.
+
+    Deliberately a FUNCTION, not a module constant: config is imported by the
+    convention tests, which must run on a clone where notebook 01 has not been
+    executed. Reading at call time keeps that import safe while still failing
+    loudly -- with an actionable message and no fallback value -- at the point
+    of use.
+    """
+    mf = f'{DATA_DIR}/manifest_01.json'
+    assert os.path.exists(mf), (
+        f'{mf} missing: run 01_build_datasets before anything that needs '
+        f'{key!r}. There is deliberately no default -- a hardcoded copy of a '
+        'measured quantity is exactly the drift this file exists to prevent.')
+    d = json.load(open(mf))
+    assert key in d.get('facts', {}), (
+        f'manifest_01.json has no facts[{key!r}]. Re-run 01_build_datasets: '
+        'this manifest predates the facts block.')
+    return d['facts'][key]
 
 
 def assert_cosmology(cosmo):

@@ -8,6 +8,7 @@
   "mcz": false,
   "sigma_break": 8.0,
   "aha_prior": true,
+  "dkappa_prior": false,
   "dustz": true,
   "rdust": true,
   "b1": true,
@@ -131,7 +132,7 @@
   "q_dust": [
    0.75,
    0.0,
-   3.0,
+   5.0,
    0.15,
    1
   ],
@@ -173,9 +174,9 @@
   "n_s": 0.9660499,
   "tau_reio": 0.05430842
  },
- "git": "nogit",
+ "git": "c333e91",
  "N": 200000,
  "n_chains": 4,
  "s_per_step_smoke": NaN,
- "module_hash": "595dd4d1f121"
+ "module_hash": "2ac4609cccfe"
 }

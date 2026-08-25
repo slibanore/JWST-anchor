@@ -5,8 +5,9 @@ MontePython process): the Z21 backbone is the z21_step0B-certified duplication;
 the Halpha layer (A_Ha, logLHa_logSFR, LOGSFR_PIV=0.2, KAPPA_FID_LOG) is copied
 verbatim from modeling_tools; volume_quantities/gl_nodes copied verbatim.
 vs the retired v5 file: Q GONE, dsigma_MUV_dlogMh GONE (constant sigma_MUV),
-f_Ha kept (multiplies ONLY the SFR-stochasticity term), dkappa Gaussian prior
-kept here. Data file, 8 columns:
+f_Ha kept (multiplies ONLY the SFR-stochasticity term). The dkappa Gaussian
+prior is SWITCHABLE (use_dkappa_prior) and OFF by default as of 2026-08-24; it
+was unconditional before. Data file, 8 columns:
   z_eff  z_min  z_max  logL  dlogL  Phi  sigma  dset(1=CP25, 2=MAGNIF)
 """
 import os
@@ -262,9 +263,13 @@ class HaLF_JWST_Z21(Likelihood):
 
         # SFR-stochasticity scatter amplified by f_Ha. CONVENTION (FROZEN, and the
         # one every existing chain was sampled with): f_Ha multiplies the STANDARD
-        # DEVIATION, so the variance carries f_Ha**2. The paper's Eq. 11 puts f_Ha
-        # on the variance and disagrees -- fix the paper, not this line, unless you
-        # re-run everything. sHa is now per-node because sigma_MUV may depend on z.
+        # DEVIATION, so the variance carries f_Ha**2.
+        #   This comment used to say the paper disagreed and instructed the reader
+        # to "fix the paper, not this line". The paper draft's scatter equation
+        # now writes (f_Ha p_eff sigma_MUV / 2.5)^2, i.e. f_Ha on the standard
+        # deviation, which AGREES with this line. The instruction is removed
+        # because following it would break a document that is already correct.
+        # sHa is per-node because sigma_MUV depends on z.
         mu_of, sHa_of = {}, {}
         for z, tab in C['node_tab'].items():
             logsfr = self.logSFR_of_Mh_vec(cosmo, data, z, self.Mhalos, tab['Mhdot'])
@@ -276,7 +281,9 @@ class HaLF_JWST_Z21(Likelihood):
             #     d logL/d logSFR = p_Ha - 0.4 dA/dlogSFR = p_Ha - 0.4 q  (A > 0)
             #                                             = p_Ha          (A = 0)
             # Using p_Ha alone over-states the scatter above the threshold by a
-            # factor 2.15 at the fitted q = 1.77, smearing the bright end and
+            # factor p_Ha / (p_Ha - 0.4 q), which is about two at the fitted
+            # slope -- the numeric value quoted here was tied to a superseded
+            # q and is left as the formula instead. It smears the bright end and
             # making those bins easier to populate by upscattering than the
             # model's own mean relation allows. Invisible until v7, because
             # every earlier run fitted A_Ha ~ 0 and the bend vanished.
@@ -311,6 +318,25 @@ class HaLF_JWST_Z21(Likelihood):
         lnprior = 0.
         if self.use_aha_prior:
             A_mod = A_Ha(self.aha_prior_z, self.aha_prior_logsfr, A1, qd, rd)
-            lnprior = -0.5 * ((A_mod - self.aha_prior_mean)
-                              / self.aha_prior_sigma)**2
-        return -0.5 * chi2 - 0.5 * (dk / self.dkappa_prior_sigma)**2 + lnprior
+            lnprior += -0.5 * ((A_mod - self.aha_prior_mean)
+                               / self.aha_prior_sigma)**2
+
+        # Optional Gaussian on the Halpha calibration offset dkappa.
+        #
+        # SWITCHED as of 2026-08-24, and OFF by default. It used to be added to
+        # the return value unconditionally, outside any flag, with the width
+        # living only in this module's committed .data: config.py
+        # could not change it, launch.install() did not write it, no test pinned
+        # it, and no tag recorded it. Against a dkappa posterior of width ~0.15
+        # an N(0, 0.3) is BINDING -- it pulls the median toward zero and shrinks
+        # the error -- so every statement about xi_ion (1 - f_esc) was
+        # conditioned on a prior that the paper described as absent.
+        #
+        # The external A1_dust anchor (use_aha_prior) is what actually breaks
+        # the dkappa-A1 degeneracy, so the fiducial should not also lean on
+        # this. Setting use_dkappa_prior = True with mean 0 and sigma 0.3
+        # reproduces the old behaviour exactly.
+        if self.use_dkappa_prior:
+            lnprior += -0.5 * ((dk - self.dkappa_prior_mean)
+                               / self.dkappa_prior_sigma)**2
+        return -0.5 * chi2 + lnprior

@@ -97,6 +97,17 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
             _set_attr(C.MP_LIK, name, 'use_dustz', flags.dustz)
         if name in ids:
             _set_attr(C.MP_LIK, name, 'dataset_ids', ids[name])
+        # Error floors, written from config rather than left to the committed
+        # .data plus a test. Same reasoning as natt_prior_*: a constant that a
+        # module reads and install does not write is one edit away from drifting,
+        # and the test that catches it only runs if someone runs it. Only the
+        # modules that DECLARE these get them -- the HST modules have no lensed
+        # rows -- because _set_attr asserts the attribute already exists.
+        if name.startswith('UVLF') or name == 'HaLF_JWST_Z21':
+            _set_attr(C.MP_LIK, name, 'minError', C.MIN_ERROR)
+        if name in C.LENSED_IDS:
+            _set_attr(C.MP_LIK, name, 'minError_lensed', C.MIN_ERROR_LENSED)
+            _set_attr(C.MP_LIK, name, 'lensed_ids', C.LENSED_IDS[name])
         if name in ('HaLF_JWST_Z21', 'BalmerDec_JWST_Z21'):
             _set_attr(C.MP_LIK, name, 'use_rdust', flags.rdust)
         if name == 'BalmerDec_JWST_Z21':
@@ -112,6 +123,15 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
             _set_attr(C.MP_LIK, name, 'aha_prior_sigma', C.A_HA_PRIOR[1])
             _set_attr(C.MP_LIK, name, 'aha_prior_z', C.A_HA_PRIOR_Z)
             _set_attr(C.MP_LIK, name, 'aha_prior_logsfr', C.A_HA_PRIOR_LOGSFR)
+            # The dkappa Gaussian. Until 2026-08-24 the likelihood applied it
+            # UNCONDITIONALLY with the width living only in the installed .data:
+            # config could not change it, install() did not write it, no test
+            # pinned it and no tag recorded it -- while it was binding on a
+            # parameter the paper reported as a measurement. It is now a switch,
+            # off by default, written from config like every other prior.
+            _set_attr(C.MP_LIK, name, 'use_dkappa_prior', flags.dkappa_prior)
+            _set_attr(C.MP_LIK, name, 'dkappa_prior_mean', C.DKAPPA_PRIOR[0])
+            _set_attr(C.MP_LIK, name, 'dkappa_prior_sigma', C.DKAPPA_PRIOR[1])
         if name == 'BalmerDec_JWST_Z21':
             _set_attr(C.MP_LIK, name, 'data_file',
                       repr(f'{C.DATA_DIR}/sandles_decrement_data.txt'))

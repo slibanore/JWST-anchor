@@ -38,6 +38,7 @@ import config as C
 from . import chains as mt
 from . import model as mz
 from . import ratios as _R
+from . import forecast as FC
 
 # name -> column in the R3/R2 draws, taken from ratios.PAR_NAMES rather than
 # written out. A parameter inserted mid-vector shifts every column after it,
@@ -267,6 +268,47 @@ def _pinned_from_param(tag):
     return out
 
 
+def _check_manifest_priors(tag, manifest_path):
+    """Warn if a chain was run under priors that differ from config's.
+
+    config.run_guard() refuses to LOAD such a chain -- but it is only called by
+    launch.run(), never by this module. So a figure or a table could be produced
+    from a chain whose prior boxes no longer match config, silently, and then
+    tab_posterior() would score its prior-edge occupancy against the CURRENT
+    ranges. That is not hypothetical: the dsigma_MUV_dz lower edge was moved
+    from -0.1 to -0.3 and the dust sector was reparametrised entirely.
+
+    A warning rather than an assertion, deliberately: comparing an old run with
+    a new one is a legitimate thing to want, and the appendix does it. But it
+    must be visible, and it was not.
+    """
+    if not os.path.exists(manifest_path):
+        print(f'WARNING {tag}: no manifest.json -- priors NOT verified against '
+              'config. Figures from this run may be scored against ranges it '
+              'was not sampled under.')
+        return
+    m = json.load(open(manifest_path))
+    if 'priors' not in m or 'flags' not in m:
+        print(f'WARNING {tag}: manifest predates prior tracking; priors NOT '
+              'verified.')
+        return
+    try:
+        now = {k: list(v) for k, v in C.varying(C.Flags(**m['flags'])).items()}
+    except TypeError as e:
+        print(f'WARNING {tag}: manifest flags do not match the current Flags '
+              f'definition ({e}). This run predates a flag change.')
+        return
+    diff = {k: (m['priors'][k], now[k]) for k in now
+            if k in m['priors'] and m['priors'][k] != now[k]}
+    gone = sorted(set(m['priors']) - set(now))
+    added = sorted(set(now) - set(m['priors']))
+    if diff or gone or added:
+        print(f'WARNING {tag}: chain priors differ from config. '
+              + (f'changed={diff} ' if diff else '')
+              + (f'no longer sampled={gone} ' if gone else '')
+              + (f'newly sampled={added}' if added else ''))
+
+
 def load_runs(tags, labels=None, colors=None):
     """tags -> [Run]. Accepts 'tag' or ('tag', 'label').
 
@@ -292,6 +334,7 @@ def load_runs(tags, labels=None, colors=None):
         chain, _ = mt.load_chains(f'{C.CHAIN_DIR}/{resolved}/*__*.txt')
         mf = f'{C.CHAIN_DIR}/{resolved}/manifest.json'
         flags = json.load(open(mf)).get('flags', {}) if os.path.exists(mf) else {}
+        _check_manifest_priors(tag, mf)
         runs.append(Run(tag=tag, chain=chain, cols=cols,
                         pinned=_pinned_from_param(tag),
                         label=(labels[i] if labels else lab) or tag,
@@ -322,13 +365,16 @@ def astro_at_z(run, z, row=None):
     if brk == 0. and 'dsigma_MUV_dz' in run.pinned:
         brk = float(C.source_flag(run.flags.get('backbone_from', 'uvlf'),
                                   'sigma_break', 0.))
-    dz = max(0., z - brk) if brk > 0 else (z - C.Z_PIV)
+    # ONE implementation of sigma_MUV(z): mz.sigma_MUV_of_z, which applies the
+    # break and the floor. This function wrote the same three lines out again
+    # -- a fifth copy, alongside the two likelihood modules, forecast.py and
+    # notebook 08 -- and they agreed only by inspection.
     return dict(epsstar=10**g('log10_epsstar'),
                 dlog10epsstardz=g('dlog10epsstardz'),
                 Mc=10**g('log10_Mc'), alphastar=g('alphastar'),
                 betastar=g('betastar'),
                 dlog10Mc_dz=g('dlog10Mc_dz') if run.has('dlog10Mc_dz') else 0.,
-                sigma_MUV=max(0.05, g('sigma_MUV') + ds * dz))
+                sigma_MUV=float(mz.sigma_MUV_of_z(z, g('sigma_MUV'), ds, brk)))
 
 
 def line_pars(run, row=None):
@@ -338,7 +384,34 @@ def line_pars(run, row=None):
                 A1=g('A1_dust'), q=g('q_dust'), sigma_A=g('sigma_A'),
                 r=g('r_dust') if run.has('r_dust') else 0.,
                 beta1=g('beta1') if run.has('beta1') else 0.,
-                n_att=g('n_att') if run.has('n_att') else 1.19)
+                # config.NATT_PRIOR[0], not a literal. This was 1.19 -- a third
+                # value, matching neither NATT_PRIOR (1.08) nor the dead
+                # GAUSS_PRIORS entry (1.2). It is reached only by a run that
+                # does not sample n_att, i.e. a UVLF-only fit.
+                n_att=g('n_att') if run.has('n_att') else C.NATT_PRIOR[0])
+
+
+def th_of(run, z, row=None):
+    """The parameter dict src/forecast.py expects, built from a Run.
+
+    ONE place where a Run is translated into forecast parameters, so that the
+    figure code and the forecast evaluate the same functions rather than each
+    writing p_eff and the scatter budget out again. Before this, the effective
+    slope appeared in four places -- phi_half, sigma_OIII, tab_derived and
+    forecast.sigma_line_dex -- which agreed, and were four chances to drift.
+
+    NOTE on sigma_MUV. astro_at_z() has already evaluated sigma_MUV AT z,
+    including the pinned-backbone inheritance of the sigma(z) FORM from the
+    source run. So the value handed over is the evaluated one and the slope is
+    set to zero, which makes forecast.sigma_MUV_of() a no-op rather than
+    applying the redshift growth a second time.
+    """
+    a = astro_at_z(run, z, row)
+    lp = line_pars(run, row)
+    return dict(dkappa=lp['dkappa'], p_Ha=lp['p_Ha'], f_Ha=lp['f_Ha'],
+                A1_dust=lp['A1'], q_dust=lp['q'], r_dust=lp['r'],
+                sigma_A=lp['sigma_A'], beta1=lp['beta1'], n_att=lp['n_att'],
+                sigma_MUV=a['sigma_MUV'], dsigma_MUV_dz=0.0, sigma_break=0.0)
 
 
 # ==========================================================================
@@ -415,7 +488,15 @@ def AUV(z, MUV, dustz=False):
         beta = float(_beta(zmax)) + dbdz * (z - zmax)
     else:
         beta = float(_beta(z))
-    return max(0.0, 4.54 + 0.2 * np.log(10) * (2.07**2) * (0.34**2) + 2.07 * beta)
+    # IDENTICAL to the three UVLF likelihood modules, down to the naming of
+    # sigmabeta: this line used to inline 0.34 while they used a named local,
+    # so a textual comparison could not pin them together. The log-normal
+    # scatter term is NOT decoration -- it moves the A_UV zero point from
+    # beta = -2.19 to -2.303, which is the value both papers quote and the
+    # one test_beta_extrapolation_matches_the_table pins.
+    sigmabeta = 0.34
+    return max(0.0, 4.54 + 0.2 * np.log(10) * (2.07**2) * (sigmabeta**2)
+               + 2.07 * beta)  # Overzier 2011
 
 
 # ==========================================================================
@@ -474,15 +555,12 @@ def half_data():
 # ==========================================================================
 # 4. Model evaluation
 # ==========================================================================
-def sd_A_trunc(x, sigma_A):
-    """sd of A = max(0, X), X ~ N(x, sigma_A). Identical to the copy in the
-    likelihood modules; see there for why the flat sigma_A was wrong."""
-    sg = np.maximum(sigma_A, 1e-8)
-    a = x / sg
-    P = 0.5 * (1. + erf(a / np.sqrt(2.)))
-    p = np.exp(-0.5 * a * a) / np.sqrt(2. * np.pi)
-    return sg * np.sqrt(np.maximum((a * a + 1.) * P + a * p
-                                   - (a * P + p)**2, 0.))
+# sd of A = max(0, X), X ~ N(x, sigma_A). RE-EXPORTED from src/model.py, which
+# is where it now lives: this module held the only importable copy, so
+# src/forecast.py pulled in matplotlib and CLASS to obtain one piece of algebra
+# and could not be unit-tested without a CLASS build. The name is kept here so
+# existing call sites and notebooks keep working.
+sd_A_trunc = mz.sd_A_trunc
 
 
 def phi_uvlf(run, zrow, Mgrid, dM, row=None):
@@ -516,8 +594,12 @@ def phi_half(run, z1, z2, Lc, dL, row=None):
                               lp['dkappa'], lp['p_Ha'])
         # the mean relation BENDS where dust switches on, so the SFR
         # stochasticity propagates through p_Ha - 0.4 q there, not p_Ha
-        xd = lp['A1'] + lp['q'] * (ls - C.LOGSFR_PIV_DUST) + lp['r'] * (z - C.Z_PIV)
-        p_eff = lp['p_Ha'] - 0.4 * np.where(xd > 0., lp['q'], 0.)
+        # freeze_z=None: the figures show the model as fitted, unfrozen in z.
+        # The forecast freezes; that difference is now an argument rather than
+        # two functions that disagreed by construction.
+        th = th_of(run, z, row)
+        xd = FC._x_dust(th, ls, z, freeze_z=None)
+        p_eff = FC._p_eff(th, 'Ha', None, ls, xd)
         sHa = np.hypot(lp['f_Ha'] * p_eff * a['sigma_MUV'] / 2.5,
                        0.4 * sd_A_trunc(xd, lp['sigma_A']))
         g = 0.5 * (erf((mu - (Lc - dL / 2)) / (sHa * np.sqrt(2)))
@@ -749,22 +831,23 @@ def sigma_OIII(run, z, logsfr, rr, row=None):
     p_eff = p_Ha + a1 (exactly, since R3 is a power law in SFR), the intrinsic
     scatter of the R3 calibration, and the dust scatter.
 
-    The dust term carries a HALF-NORMAL correction. Where the mean attenuation
-    is zero the model floors A_Ha at 0, so the realised attenuation is the
-    positive half of a Gaussian rather than a Gaussian: its standard deviation
-    is sigma_A sqrt(1 - 2/pi), not sigma_A. Ignoring that over-states the
-    scatter by 60 per cent exactly where the faint end lives.
+    The dust term uses the TRUNCATED scatter. A = max(0, X) is a Gaussian
+    truncated at zero, so its dispersion is sd_A_trunc(x, sigma_A): sigma_A well
+    above the switch-on, 0.584 sigma_A at it, tending to zero below.
+    (This docstring used to describe a HALF-NORMAL, sigma_A sqrt(1 - 2/pi) =
+    0.603 sigma_A, and an over-statement "by 60 per cent". Neither matched the
+    code, which has always called the truncated form.)
     """
     lp = line_pars(run, row)
     a = astro_at_z(run, z, row)
-    r = mz.LAM_OIII_HA**(-lp['n_att'])
-    # local slope of log R3, which the quadratic makes SFR-dependent
-    p_eff = lp['p_Ha'] + rr[RIX['a1']] + 2. * rr[RIX['aq']] * (
-        logsfr - C.LOGSFR_PIV_RATIO)
-    xd = lp['A1'] + lp['q'] * (logsfr - C.LOGSFR_PIV_DUST) + lp['r'] * (z - C.Z_PIV)
-    # the [OIII] mean relation bends through the EXTRA reddening beyond Halpha,
-    # so the SFR propagation carries -0.4 q r, not -0.4 q
-    p_eff = p_eff - 0.4 * r * np.where(xd > 0., lp['q'], 0.)
+    # ONE implementation of the effective slope and the scatter, in
+    # src/forecast.py. freeze_z=None because the figures show the model as
+    # fitted; the forecast freezes the dust redshift trend, and Appendix D
+    # exists precisely to display the difference.
+    th = th_of(run, z, row)
+    r = C.att_ratio('OIII', lp['n_att'])
+    xd = FC._x_dust(th, logsfr, z, freeze_z=None)
+    p_eff = FC._p_eff(th, 'OIII', rr, logsfr, xd)
     dust = 0.4 * sd_A_trunc(xd, lp['sigma_A']) * r
     sfr_term = lp['f_Ha'] * p_eff * a['sigma_MUV'] / 2.5
     return np.sqrt(sfr_term**2 + rr[RIX['sigma_int_R3']]**2 + dust**2)
@@ -1489,7 +1572,9 @@ def fig_sigma_A_natt(runs, out=None):
     visible whether the posterior sits inside the range attenuation curves are
     known to take.
     """
-    LAM = 6562.8 / 4861.35
+    # mz.LAM_RATIO, i.e. config.LAM['Ha'] / config.LAM['Hb'] -- the same
+    # ratio the decrement likelihood uses. It was re-forked here as a local.
+    LAM = mz.LAM_RATIO
     sel = [r for r in runs if r.has('sigma_A') and r.has('n_att')]
     assert sel, 'no run samples both sigma_A and n_att'
     r = sel[0]
@@ -1625,11 +1710,15 @@ def tab_posterior(runs, tex=None):
             pr = C.varying(C.Flags(**{**r.flags})) if r.flags else None
             q = f'{med:+.3f} +{hi-med:.3f} -{med-lo:.3f}'
             if pr and n in pr:
+                # config.EDGE_FRAC_QUOTE, not a bare 0.02 repeated here and in
+                # notebook 03 while chains.mp_report used 0.05 under the same
+                # name. See the comment on the two constants in config.py.
                 span = pr[n][2] - pr[n][1]
+                e = C.EDGE_FRAC_QUOTE
                 x = r.col(n)
-                if float(r.w[(x - pr[n][1]) < 0.02 * span].sum()) > 0.02:
+                if float(r.w[(x - pr[n][1]) < e * span].sum()) > e:
                     q = f'< {r.quant(n, 0.95):+.3f} (95%)'
-                elif float(r.w[(pr[n][2] - x) < 0.02 * span].sum()) > 0.02:
+                elif float(r.w[(pr[n][2] - x) < e * span].sum()) > e:
                     q = f'> {r.quant(n, 0.05):+.3f} (95%)'
             rec[r.tag] = q
             line += f'{q:>28s}'
@@ -1696,51 +1785,58 @@ def tab_derived(runs, logsfr=(0.5, 1.5)):
     Evaluated at TWO star-formation rates, because both depend on whether the
     dust has switched on. Above the threshold the mean relation bends, so
 
-        p_eff = p_Ha + a1(line) - 0.4 q r_l
+        p_eff = p_Ha + (a1 + 2 aq u) - 0.4 q r_l      for [OIII]
+              = p_Ha + b1            - 0.4 q r_l      for [OII]
+              = p_Ha                 - 0.4 q r_l      for Halpha and Hbeta
 
-    and the dust contribution to the scatter uses the TRUNCATED sd of A rather
-    than sigma_A. Below it, r_l drops out of the slope and the dust scatter is
-    small. Quoting a single number would hide a factor ~2 in sigma_l.
+    with u = logSFR - 0.6. The ratio slope is LOCAL -- the quadratic makes the
+    [OIII] one depend on SFR -- and this docstring omitted both the 2 aq u term
+    and the per-line distinction. Below the threshold r_l drops out of the slope
+    and the dust scatter is small; quoting a single number would hide a factor
+    ~2 in sigma_l.
+
+    Both p_eff and sigma_l come from src/forecast.py, which is the single
+    implementation. The paper's Table of the scatter budget is this function's
+    output at logsfr=(1.0,), so pass that when regenerating it.
     """
-    LAM = {'Ha': 6562.8, 'Hb': 4861.35, 'OIII': 5007., 'OII': 3727.29}
-    rr = None
+    # Evaluated at this redshift throughout; it was a bare 5.3 buried in the
+    # loop below and is now named, because the paper quotes it.
+    Z_EVAL = 5.3
     f = f'{C.CHAIN_DIR}/R3R2/r3r2_posterior_draws.txt'
-    if os.path.exists(f):
-        rr, _ = C.read_draws(f, pivot_sfr=C.LOGSFR_PIV_RATIO, pivot_z=C.Z_PIV)
-        rr = np.median(rr, axis=0)
+    # ASSERT, not a graceful skip. This used to set rr = None and print
+    # "oxygen rows use p_Ha and no intrinsic scatter" -- but forecast._p_eff
+    # indexes rr for [OIII] and [OII], so it raised a TypeError before reaching
+    # that line. A message describing behaviour the code cannot produce is
+    # worse than no message.
+    assert os.path.exists(f), (
+        f'{f} missing: run notebook 05 first. This table reports the oxygen '
+        'scatter budget and cannot be produced without the ratio calibration.')
+    rr, _ = C.read_draws(f, pivot_sfr=C.LOGSFR_PIV_RATIO, pivot_z=C.Z_PIV)
+    rr = np.median(rr, axis=0)
     print(f'{"run":22s} {"line":6s} {"logSFR":>7s} {"A_Ha":>7s} '
           f'{"p_eff":>8s} {"sigma_l":>9s}')
     for r in runs:
         if not r.has('A1_dust'):
             continue
         lp = line_pars(r)
+        th = th_of(r, Z_EVAL)
         for s_ in logsfr:
-            xd = (lp['A1'] + lp['q'] * (s_ - C.LOGSFR_PIV_DUST)
-                  + lp['r'] * (5.3 - C.Z_PIV))
-            A = max(0., xd)
+            xd = FC._x_dust(th, s_, Z_EVAL, freeze_z=None)
+            A = max(0., float(xd))
             sdA = sd_A_trunc(xd, lp['sigma_A'])
             for L in ('Ha', 'Hb', 'OIII', 'OII'):
                 # LOCAL slope of the ratio at this SFR. R3 carries a quadratic
                 # term, so its slope is a1 + 2 aq u and varies with SFR; R2 is
                 # linear and its slope is just b1. Using a1 alone would report
                 # the pivot value everywhere.
-                _u = s_ - C.LOGSFR_PIV_RATIO
-                add = 0. if L in ('Ha', 'Hb') else (
-                    (rr[RIX['a1']] + 2. * rr[RIX['aq']] * _u if L == 'OIII'
-                     else rr[RIX['b1']]) if rr is not None else 0.)
-                sint = 0. if L in ('Ha', 'Hb') else (
-                    (rr[RIX['sigma_int_R3']] if L == 'OIII'
-                     else rr[RIX['sigma_int_R2']]) if rr is not None else 0.)
-                rat = (LAM[L] / LAM['Ha'])**(-lp['n_att'])
-                # the mean relation bends through the FULL attenuation of THIS
-                # line, so the SFR propagation carries -0.4 q r_l
-                peff = lp['p_Ha'] + add - 0.4 * rat * (lp['q'] if xd > 0. else 0.)
-                sig = float(np.sqrt(
-                    (lp['f_Ha'] * peff * r.med('sigma_MUV') / 2.5)**2
-                    + (0.4 * rat * sdA)**2 + sint**2))
+                # src/forecast.py is the ONE implementation of p_eff and of
+                # the scatter budget; this table used to write both out again,
+                # with r.med('sigma_MUV') instead of sigma_MUV(z). At z = 5.3
+                # those agree (the break is at 8), so the shortcut was invisible.
+                # freeze_z=None: the model as fitted, matching the other figures.
+                peff = FC._p_eff(th, L, rr, s_, xd)
+                sig = FC.sigma_line_dex(th, L, rr, logsfr=s_, z=Z_EVAL,
+                                        freeze_z=None)
                 print(f'{r.label[:22]:22s} {L:6s} {s_:7.2f} {A:7.3f} '
                       f'{peff:8.3f} {sig:9.3f}')
         print()
-    if rr is None:
-        print('(no R3R2 draws found: oxygen rows use p_Ha and no intrinsic '
-              'scatter -- run notebook 05)')

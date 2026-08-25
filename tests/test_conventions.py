@@ -286,8 +286,15 @@ def test_error_floors_are_declared_and_lensed_is_larger():
     """Every lensed dataset here has published errors that OMIT the
     magnification systematic (Bouwens+22 Table 4 footnote; Fu+25; Atek+26 quote
     identical errors for three lensing models differing by up to 0.38 dex), so
-    they get a larger floor. The value is measured, not chosen: half the median
-    GLIMPSE model-to-model spread is 0.09 dex ~ 27 per cent."""
+    they get a larger floor.
+
+    ARITHMETIC, corrected 2026-08-24. Half the median GLIMPSE model-to-model
+    spread is 0.09 dex, which as a FRACTIONAL error is ln(10) * 0.09 = 0.21,
+    i.e. 21 per cent -- not the 27 per cent this docstring, config.py and both
+    papers used to state. 21 per cent rounds to the blank-field floor, so 0.30
+    is a deliberate round-UP covering the two lensed sets whose magnification
+    systematic is not quantified at all, and must be described as such rather
+    than as "measured"."""
     assert C.MIN_ERROR_LENSED > C.MIN_ERROR
     assert 0.25 <= C.MIN_ERROR_LENSED <= 0.35, 'lensed floor moved off its motivation'
     root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -351,9 +358,34 @@ def test_parameter_tables_are_not_duplicated():
 
 
 def test_bbn_prior_not_declared():
-    """Removed: with cosmology fixed it is a constant offset that made the
-    reported UVLF chi2 not purely a UVLF statistic."""
-    assert 'omega_b' not in C.GAUSS_PRIORS
+    """The GALLUMI BBN prior on omega_b is removed: with cosmology fixed it is a
+    constant offset that made the reported UVLF chi2 not purely a UVLF statistic.
+
+    THIS TEST USED TO ASSERT `'omega_b' not in C.GAUSS_PRIORS`, which guarded the
+    prior in the one place it never lived -- it was hardcoded in the GALLUMI
+    likelihood source and declared as `omegab_BBN*` in the .data. The assertion
+    could not fail, and the dict it referenced was itself a stale shadow of
+    NATT_PRIOR. It now checks the two places the term actually occupied.
+    Notebook 02's strip_bbn() edits the sources; nothing verified the result.
+    """
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'likelihoods_jwst')
+    if not os.path.isdir(root):
+        return
+    bad = []
+    for name in sorted(os.listdir(root)):
+        for fn in ('__init__.py', f'{name}.data'):
+            p_ = os.path.join(root, name, fn)
+            if not os.path.exists(p_):
+                continue
+            for i, line in enumerate(open(p_).read().splitlines(), 1):
+                if line.strip().startswith('#'):
+                    continue
+                if 'omegab_BBN' in line:
+                    bad.append(f'{name}/{fn}:{i}')
+                if 'chisq +=' in line and 'omega_b' in line:
+                    bad.append(f'{name}/{fn}:{i} (chi2 term)')
+    assert not bad, f'BBN prior survives in: {bad}'
 
 
 # ---------------------------------------------------------------- oxygen lines
@@ -378,6 +410,17 @@ def test_direct_ratio_relations_are_linear_and_pivoted():
     d_sfr = mz.r3_direct(1.6, C.Z_PIV, *a) - mz.r3_direct(0.6, C.Z_PIV, *a)
     d_z = mz.r3_direct(C.LOGSFR_PIV_RATIO, 6.0, *a) - a[0]
     assert abs(d_sfr - a[1]) < 1e-12 and abs(d_z - a[2]) < 1e-12
+    # aq is part of R3 and is applied INSIDE r3_direct. It used to be absent
+    # here and added by each caller -- figures appended `aq * u**2` to the
+    # return value while forecast wrote the quadratic inline -- so log R3 had
+    # two implementations. aq defaults to 0, which is what keeps the linear
+    # checks above meaningful.
+    aq, u = -0.037, 1.5 - C.LOGSFR_PIV_RATIO
+    assert abs(mz.r3_direct(1.5, C.Z_PIV, *a, aq)
+               - (mz.r3_direct(1.5, C.Z_PIV, *a) + aq * u**2)) < 1e-12
+    # and the LOCAL slope, which is what enters p_eff and the scatter budget
+    assert abs(mz.dr3_dlogsfr(1.5, a[1], aq) - (a[1] + 2 * aq * u)) < 1e-12
+    assert abs(mz.dr3_dlogsfr(1.5, a[1]) - a[1]) < 1e-12
 
 
 def test_direct_route_declares_its_validity_range():
@@ -464,7 +507,8 @@ def test_install_writes_every_switch_each_module_reads():
         return
     RUNTIME = {'use_dsigma_MUV_dz', 'sigma_break', 'z_piv_sigma', 'use_mcz',
                'use_dustz', 'use_rdust', 'use_beta1', 'dataset_ids',
-               'use_aha_prior'}
+               'use_aha_prior', 'use_dkappa_prior', 'minError',
+               'minError_lensed', 'lensed_ids'}
     written = {}
     saved = (L._set_attr, L.shutil.copytree, L.shutil.copy, L.os.makedirs)
 
@@ -556,10 +600,12 @@ def test_likelihood_modules_have_no_undefined_locals():
 def test_scatter_uses_the_effective_slope():
     """The HaLF mean relation BENDS where dust switches on, so the SFR
     stochasticity must propagate through d logL/d logSFR = p_Ha - 0.4 q there,
-    not through p_Ha. Using p_Ha alone over-states the scatter by a factor 2.15
-    at the fitted q = 1.77, smearing the bright end and making those bins
-    easier to populate by upscattering than the model's own mean relation
-    allows. It was invisible until v7 because every earlier run fitted
+    not through p_Ha. Using p_Ha alone over-states the scatter by
+    p_Ha / (p_Ha - 0.4 q), about a factor of two at the fitted slope, smearing
+    the bright end and making those bins easier to populate by upscattering than
+    the model's own mean relation allows. (The factor is written as the formula
+    rather than a number: the 2.15 quoted here previously was computed at a
+    superseded q and drifted out of date silently.) It was invisible until v7 because every earlier run fitted
     A_Ha ~ 0, where the bend vanishes and the two forms agree exactly."""
     root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         'likelihoods_jwst')
@@ -769,10 +815,19 @@ def test_priors_are_not_binding_by_construction():
         assert C.HA_PARS[k][1] == 0.0, (
             f'{k} must be bounded positive: a negative value is the flat '
             'direction that made the previous parametrisations fail')
-    assert C.HA_PARS['q_dust'][2] <= C.HA_PARS['p_Ha'][0] / 0.4 + 0.5, (
-        'the q_dust ceiling is PHYSICAL: the observed luminosity function turns '
-        'over when 0.4 q > p_Ha, so a larger box readmits the turnover '
-        'solutions the reparametrisation removed')
+    # The ceiling must NOT bind. It was 3.0, justified as "physical" on the
+    # grounds that a wider box readmits luminosity-function turnover solutions.
+    # That argument does not hold: the turnover condition is q > p_Ha / 0.4, and
+    # p_Ha is SAMPLED over (0.3, 2.0), so the turnover was already reachable
+    # inside the old box for any p_Ha < 1.2. The model does turn over in the
+    # fitted range and the paper REPORTS it -- the brightest HaLF bins can only
+    # be populated by upward scatter -- so a prior must not forbid a regime the
+    # analysis then discusses. Meanwhile 6 per cent of the baseline posterior sat
+    # within 2 per cent of the old ceiling, on a parameter quoted with a
+    # symmetric error.
+    assert C.HA_PARS['q_dust'][2] >= C.HA_PARS['p_Ha'][2] / 0.4, (
+        'the q_dust ceiling must lie above p_Ha_max / 0.4, so that the box does '
+        'not cut before the physics does')
     assert C.LOGSFR_PIV_DUST >= 0.8, (
         'the dust pivot must sit where dust ACTS; at logSFR = 0.2 the '
         'normalisation runs negative at no likelihood cost')
@@ -780,6 +835,174 @@ def test_priors_are_not_binding_by_construction():
         'dsigma lower edge: -0.1 was binding on 33 per cent of the posterior '
         'and redundant with sigma_MUV_floor')
     assert C.HA_PARS['sigma_A'][1] == 0.0, 'sigma_A >= 0 is physical, not a prior'
+
+
+# ---------------------------------------------------------------- one copy each
+#
+# The three modules below are DUPLICATED on purpose: the likelihoods run inside
+# the MontePython process and cannot import this package. Duplication is the
+# right call there and the wrong one everywhere else, so each of these tests
+# pins the copies together numerically rather than trusting that they were kept
+# in step by hand. Every one of them was, in fact, out of step somewhere.
+
+def _fn_from_source(path, name, extra=None):
+    """Lift one module-level function out of a file and make it callable.
+
+    Used to compare the likelihood modules' embedded copies against the model
+    layer WITHOUT importing MontePython, which a fresh clone need not have.
+    """
+    import ast as _ast
+    from scipy.special import erf as _erf
+    tree = _ast.parse(open(path).read())
+    for node in tree.body:
+        if isinstance(node, _ast.FunctionDef) and node.name == name:
+            ns = {'np': np, 'erf': _erf}
+            ns.update(extra or {})
+            exec(compile(_ast.Module([node], []), path, 'exec'), ns)
+            return ns[name]
+    raise AssertionError(f'{path}: no module-level def {name}')
+
+
+def _lik_root():
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'likelihoods_jwst')
+
+
+def test_one_attenuation_law():
+    """A_Ha is written out in four places: src/model.py and both likelihoods
+    (plus src/forecast.py, which now delegates to model). They must agree at
+    every (z, logSFR), INCLUDING above the freeze redshift, where model.A_Ha
+    takes an explicit freeze_z and the likelihoods -- which only ever see data
+    inside the fitted range -- do not.
+
+    The freeze used to be a separate function in src/forecast.py, so the two
+    disagreed by construction above z = 6.3 with nothing recording that they
+    were meant to."""
+    root = _lik_root()
+    if not os.path.isdir(root):
+        return
+    A1, q, r = 0.32, 1.87, -0.228
+    zs = np.array([4.0, 5.0, 6.3, 7.5, 9.0, 12.0])
+    ls = np.array([-0.5, 0.5, 1.0, 1.5, 1.9])
+    for m in ('HaLF_JWST_Z21', 'BalmerDec_JWST_Z21'):
+        f = _fn_from_source(os.path.join(root, m, '__init__.py'), 'A_Ha')
+        for z in zs:
+            got = f(z, ls, A1, q, r)
+            want = mz.A_Ha(z, ls, A1, q, r)              # unfrozen
+            assert np.allclose(got, want, atol=1e-14), (m, z)
+    # and the freeze does what it says: constant above freeze_z, identical below
+    for z in zs:
+        frozen = mz.A_Ha(z, ls, A1, q, r, freeze_z=6.3)
+        want = mz.A_Ha(min(z, 6.3), ls, A1, q, r)
+        assert np.allclose(frozen, want, atol=1e-14), z
+
+
+def test_one_truncated_scatter():
+    """sd_A_trunc likewise. It lived in src/figures.py and was imported from
+    there by src/forecast.py, which dragged matplotlib and CLASS into the
+    forecast for one piece of algebra; it is now in src/model.py."""
+    root = _lik_root()
+    if not os.path.isdir(root):
+        return
+    x = np.array([-3., -1., -0.3, 0., 0.3, 1., 3.])
+    for m in ('HaLF_JWST_Z21', 'BalmerDec_JWST_Z21'):
+        f = _fn_from_source(os.path.join(root, m, '__init__.py'), 'sd_A_trunc')
+        for sg in (0.2, 0.74, 2.0):
+            assert np.allclose(f(x, sg), mz.sd_A_trunc(x, sg), atol=1e-14), m
+    # the three landmark values, checked against the algebra rather than a copy
+    assert abs(float(mz.sd_A_trunc(0., 1.)) - 0.5838) < 1e-3
+    assert float(mz.sd_A_trunc(5., 1.)) > 0.999
+    assert float(mz.sd_A_trunc(-5., 1.)) < 1e-3
+
+
+def test_one_undusting_relation():
+    """A_UV(beta) appears in the three UVLF likelihoods and again in
+    src/figures.py, which prepares the same data for the figures. All four must
+    carry the SAME expression, including the log-normal scatter term that both
+    papers omitted when writing the relation as 4.54 + 2.07 beta.
+
+    The scatter term is not decoration: it moves the zero point from
+    beta = -2.19 to -2.303, which is the number
+    test_beta_extrapolation_matches_the_table pins and the value the papers
+    quote for where the correction vanishes."""
+    root = _lik_root()
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    files = [os.path.join(root, n, '__init__.py') for n in sorted(os.listdir(root))
+             if os.path.isdir(os.path.join(root, n))] if os.path.isdir(root) else []
+    files.append(os.path.join(repo, 'src', 'figures.py'))
+    seen = set()
+    for f in files:
+        if not os.path.exists(f):
+            continue
+        t = open(f).read()
+        for m in re.finditer(r'4\.54.{0,80}?2\.07\s*\*\s*beta', t, re.S):
+            seen.add(re.sub(r'\s+', '', m.group(0)))
+    assert seen, 'no A_UV expression found anywhere'
+    assert len(seen) == 1, f'A_UV is written {len(seen)} different ways: {seen}'
+    expr = seen.pop()
+    assert '0.2*np.log(10)' in expr and '2.07**2' in expr, (
+        'the log-normal scatter term has been dropped from A_UV; the zero point '
+        'moves from beta = -2.303 to -2.19 and every undusted datum shifts')
+
+
+def test_one_wavelength_table():
+    """config.LAM is the only table. It was forked four ways -- 5006.84 in
+    src/forecast.py and src/model.py, 5007. in figures.tab_derived and in this
+    file -- which changes nothing numerically and is exactly why it survived."""
+    assert set(C.LAM) >= {'Ha', 'Hb', 'OIII', 'OII'}
+    assert mz.LAM_RATIO == C.LAM['Ha'] / C.LAM['Hb']
+    assert mz.LAM_OIII_HA == C.LAM['OIII'] / C.LAM['Ha']
+    # att_ratio is the one definition of r_ell = (lam_ell/lam_Ha)^(-n)
+    n = 0.939
+    for line in ('Hb', 'OIII', 'OII'):
+        assert abs(C.att_ratio(line, n)
+                   - (C.LAM[line] / C.LAM['Ha'])**(-n)) < 1e-15
+    assert C.att_ratio('Ha', n) == 1.0
+    # bluer lines are attenuated MORE
+    assert C.att_ratio('OII', n) > C.att_ratio('Hb', n) > 1.0
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for rel in ('src/forecast.py', 'src/figures.py'):
+        f = os.path.join(repo, rel)
+        if not os.path.exists(f):
+            continue
+        # CODE only: the comments in these files quote the old forked values
+        # while explaining why they were removed, which is worth keeping.
+        code = '\n'.join(l.split('#')[0] for l in open(f).read().splitlines())
+        for lit in ('5007.', '5006.84', '4861.35', '3727.29', '6562.8'):
+            assert lit not in code, (
+                f'{rel} re-forks the wavelength {lit}; use config.LAM')
+
+
+def test_dkappa_prior_is_switchable_and_declared():
+    """The Gaussian on dkappa was applied UNCONDITIONALLY by the HaLF
+    likelihood, with its width living only in the committed .data: config could
+    not change it, launch.install did not write it, no test pinned it and no tag
+    recorded it. Against a dkappa posterior of width ~0.15 an N(0, 0.3) is
+    BINDING, so it shaped the xi_ion result while the paper described the prior
+    as uniform.
+
+    Now: a flag, off by default, in the tag, written from config."""
+    assert not hasattr(C, 'GAUSS_PRIORS'), (
+        'GAUSS_PRIORS was a shadow copy: it held n_att (1.2, 0.3) while the live '
+        'prior was NATT_PRIOR (1.08, 0.45), and nothing read either entry')
+    assert C.Flags(sector='joint').dkappa_prior is False
+    assert 'dkprior' in C.make_tag(C.Flags(sector='joint', dkappa_prior=True))
+    assert 'dkprior' not in C.make_tag(C.Flags(sector='joint'))
+    # meaningless without Halpha data, so normalised away
+    assert C.Flags(sector='uvlf', dkappa_prior=True) == C.Flags(sector='uvlf')
+    root = os.path.join(_lik_root(), 'HaLF_JWST_Z21')
+    if not os.path.isdir(root):
+        return
+    src = open(os.path.join(root, '__init__.py')).read()
+    d = open(os.path.join(root, 'HaLF_JWST_Z21.data')).read()
+    assert 'self.use_dkappa_prior' in src, 'the likelihood ignores the switch'
+    assert '(dk / self.dkappa_prior_sigma)' not in src, (
+        'the unconditional form survives')
+    for a in ('use_dkappa_prior', 'dkappa_prior_mean', 'dkappa_prior_sigma'):
+        assert f'HaLF_JWST_Z21.{a}' in d, f'.data does not declare {a}'
+    m = re.search(r'HaLF_JWST_Z21\.dkappa_prior_sigma\s*=\s*([\d.]+)', d)
+    assert m and abs(float(m.group(1)) - C.DKAPPA_PRIOR[1]) < 1e-12, (
+        '.data width disagrees with config.DKAPPA_PRIOR')
 
 
 if __name__ == '__main__':

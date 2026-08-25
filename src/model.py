@@ -39,7 +39,7 @@ from config import (ALPHA_ACCRETION, KAPPA_UV, MAG_ZP, KAPPA_HA_LOG,
                     LOGSFR_PIV_HA as LOGSFR_PIV,
                     LOGSFR_PIV_RATIO as SFR_PIV_ZSFR,
                     R3R2_ZRANGE, R3R2_SFRRANGE, CLASS_ARGS, SIGMA_MUV_FLOOR,
-                    LOGSFR_PIV_DUST,
+                    LOGSFR_PIV_DUST, LAM, att_ratio,
                     COSMO as Z21_COSMO_DEFAULTS)
 
 # Backwards-compatible aliases (old code imported these names from this module).
@@ -70,7 +70,10 @@ MH_DEFAULT = np.geomspace(1e7, 1e14, 1000)
 # 1e8 would truncate a non-negligible part of the faint-end integrand.
 
 # ---- Halpha-sector conventions ----
-LAM_RATIO     = 6562.8 / 4861.35            # A_Hb/A_Ha = LAM_RATIO**n
+# A_Hb/A_Ha = LAM_RATIO**n. Derived from config.LAM, which is the ONE
+# wavelength table; this used to be a hardcoded ratio, and the [OIII] one below
+# was hardcoded to a different rounding than src/forecast.py used.
+LAM_RATIO     = LAM['Ha'] / LAM['Hb']
 
 # Z-SFR sector
 CHABRIER_TO_SALPETER = 0.2   # dex, ADDITIVE in log10(SFR): Chabrier/Kroupa -> Salpeter
@@ -279,15 +282,43 @@ def sigma_MUV_of_z(z, sigma_MUV, dsigma_MUV_dz=0., sigma_break=0.,
         constrain the slope and drag it negative).
     sigma_break > 0 -> one-sided: no effect below the break, so the slope is
         set by the high-z data alone.
+
+    VECTORISED IN z since 2026-08-24. It used the builtin max(), which is
+    scalar-only, and that was the reason src/forecast.py could not evaluate the
+    line scatter on the zeus21 redshift grid -- the forecast had to freeze the
+    scatter at one redshift instead. np.maximum returns np.float64 for scalar
+    input, so every existing scalar call is unchanged.
+
+    THE ONE IMPLEMENTATION. figures.astro_at_z wrote this out again (a fifth
+    copy, counting the two likelihood modules and forecast.sigma_MUV_of) and
+    now calls this function.
     """
-    dz = max(0., z - sigma_break) if sigma_break > 0 else (z - Z_PIV)
-    return max(floor, sigma_MUV + dsigma_MUV_dz * dz)
+    z = np.asarray(z, dtype=float)
+    dz = np.maximum(0., z - sigma_break) if sigma_break > 0 else (z - Z_PIV)
+    return np.maximum(floor, sigma_MUV + dsigma_MUV_dz * dz)
 
 
-def A_Ha(z, logsfr, A1, q, r):
+def A_Ha(z, logsfr, A1, q, r, freeze_z=None):
     """Halpha attenuation (mag), floored at 0.
 
         A_Ha = max(0, A1 + q (logSFR - LOGSFR_PIV_DUST) + r (z - 5))
+
+    freeze_z : float or None
+        If given, z is clipped ABOVE at freeze_z before the redshift term is
+        evaluated, so the trend is held constant beyond the last redshift the
+        Halpha data constrain. None (the default) leaves it unfrozen.
+
+        THIS ARGUMENT EXISTS BECAUSE THE TWO USES ARE GENUINELY DIFFERENT, and
+        they were previously implemented as two separate functions that
+        disagreed by construction with nothing saying so:
+          - the FORECAST must freeze (r_dust is a ~1 sigma parameter and
+            oLIMpus evaluates the model far beyond z = 6.3; extrapolating it
+            produced a spurious redshift trend in the predicted [OIII]
+            luminosity function);
+          - the APPENDIX comparison against COSMOS-3D must NOT freeze, because
+            the whole point of that figure is to SHOW the extrapolated trend and
+            then show it flattening when r_dust is set to zero.
+        Passing the choice explicitly makes each call site state which it wants.
 
     PARAMETRIZATION (v7, 2026-08-21). Linear in logSFR, pivoted at
     LOGSFR_PIV_DUST = 1.0, with A1 > 0 enforced by the prior.
@@ -319,16 +350,57 @@ def A_Ha(z, logsfr, A1, q, r):
     mag while the median sat at 0, the two separated by only Delta chi2 ~ 1.5
     in the data, and a chain seeded in the low branch drifted back out.
     """
-    return np.maximum(0., A1 + q * (logsfr - LOGSFR_PIV_DUST) + r * (z - 5.))
+    z_eff = z if freeze_z is None else np.minimum(np.asarray(z, dtype=float),
+                                                 freeze_z)
+    return np.maximum(0., A1 + q * (logsfr - LOGSFR_PIV_DUST)
+                      + r * (z_eff - Z_PIV))
 
 
-def logLHa_logSFR(z, logsfr, A1, q, r, dkappa, pHa):
+def logLHa_logSFR(z, logsfr, A1, q, r, dkappa, pHa, freeze_z=None):
     """OBSERVED log10 L_Ha: power-law conversion at the frozen pivot, minus dust.
-    pHa=1, dkappa=0 recovers the linear Kennicutt conversion exactly."""
+    pHa=1, dkappa=0 recovers the linear Kennicutt conversion exactly.
+    freeze_z is passed straight through to A_Ha; see there."""
     return (KAPPA_FID_LOG + dkappa + LOGSFR_PIV + pHa * (logsfr - LOGSFR_PIV)
-            - 0.4 * A_Ha(z, logsfr, A1, q, r))
+            - 0.4 * A_Ha(z, logsfr, A1, q, r, freeze_z))
 
 # ---------- metallicity sector: Balmer decrement, Case B, dust scatter ----------
+
+def sd_A_trunc(x, sigma_A):
+    """Standard deviation of A = max(0, X) with X ~ N(x, sigma_A).
+
+        sd(A)/sigma_A = sqrt[(a^2+1) Phi(a) + a phi(a) - (a Phi(a) + phi(a))^2],
+        a = x / sigma_A
+
+    The attenuation cannot be negative, so the realised A is a Gaussian
+    TRUNCATED at zero and its scatter is NOT sigma_A: it tends to sigma_A well
+    above the switch-on, equals 0.584 sigma_A at it, and falls to zero below,
+    where the model says every galaxy is dust-free and there is nothing left to
+    scatter. `x` is the PRE-floor argument, not max(0, x).
+
+    Using sigma_A flat instead over-states the scatter wherever the mean
+    attenuation is zero, which is where most of the Balmer-decrement sample
+    sits; the fit then compensates by pushing sigma_A down, so its pile-up
+    against the positivity boundary was partly this rather than the data.
+
+    NOTE the MEAN is still max(0, x) rather than the truncated mean
+    x Phi(a) + sigma_A phi(a). Using the truncated mean as well would be fully
+    self-consistent but changes the definition of A1 and every fitted value; it
+    is recorded as a known approximation rather than made silently.
+
+    LIVES HERE, in the model layer, since 2026-08-24. It was defined in
+    src/figures.py and imported from there by src/forecast.py, which meant the
+    forecast pulled in matplotlib and CLASS to obtain one piece of algebra --
+    and could not be unit-tested on a clone without a CLASS build. The two
+    likelihood modules keep their own embedded copies (they run inside the
+    MontePython process and may not import this package); a convention test
+    asserts all copies agree.
+    """
+    s = np.maximum(sigma_A, 1e-8)
+    a = x / s
+    P = 0.5 * (1. + erf(a / np.sqrt(2.)))
+    p = np.exp(-0.5 * a * a) / np.sqrt(2. * np.pi)
+    return s * np.sqrt(np.maximum((a * a + 1.) * P + a * p - (a * P + p)**2, 0.))
+
 
 def logD_model(z, logsfr, A1, q, r, b1, n):
     """log10 of the observed Balmer decrement at a galaxy's (z, logsfr). Intrinsic
@@ -357,8 +429,8 @@ def sanders_R2(Z):
     x = np.clip(np.asarray(Z) - 8.0, *SANDERS_X_RANGE)
     return 0.067 + 1.069 * x
 
-LAM_OIII_HA = 5006.84 / 6562.8   # [OIII]5008 / Halpha rest wavelengths (NOT LAM_RATIO,
-                                 # which is Ha/Hb -- separate ratio, do not confuse)
+LAM_OIII_HA = LAM['OIII'] / LAM['Ha']   # NOT LAM_RATIO, which is Ha/Hb --
+                                        # separate ratio, do not confuse
 SANDERS_R3_INT_SCATTER = 0.09    # Sanders+24 calibration scatter -- USED ONLY BY
                                  # THE METALLICITY-ROUTE COMPARISON. The forecast
                                  # takes sigma_int from the step4c fit (0.120 R3,
@@ -377,38 +449,72 @@ def dsanders_R3_dZ(Z):
 # censoring (R3 lower limits, R2 upper limits) and a free intrinsic covariance.
 # Supersedes Z_of_SFR -> sanders_R3/R2 for the forecast; those are retained
 # below for the metallicity result and the two-route comparison.
-R3R2_NAMES = ('a0', 'a1', 'a2', 'b0', 'b1', 'b2',
-              'sigma_int_R3', 'sigma_int_R2', 'rho')
 
-def r3_direct(logsfr, z, a0, a1, a2):
-    '''log10 R3 = log10([OIII]5007/Hbeta), INTRINSIC (dereddened).
-    TRAP 1: R3 is the 5007 line ALONE -- consumers must add the unresolved
-    doublet factor (config.LOG_OIII_DOUBLET) where the doublet is meant.
+# PARAMETER VECTOR: there is exactly ONE, src.ratios.PAR_NAMES, and it has TEN
+# entries with aq at index 3. The nine-entry tuple R3R2_NAMES that used to sit
+# here, together with the positional dispatchers logR_direct() and
+# sigma_int_direct(), were DELETED on 2026-08-24. They predated aq and indexed
+# the draws by number: under the real PAR_NAMES, rr[3:6] is (aq, b0, b1) passed
+# as (b0, b1, b2), and rr[6], rr[7] are b2 and sigma_int_R3 returned as the two
+# intrinsic scatters. Nothing called them -- every live consumer goes through
+# ratios.PAR_NAMES via figures.RIX or forecast.RIX -- but this is the fourth
+# time a positional access to this vector has silently read the wrong
+# parameter, so the loaded gun is removed rather than left on the table.
+# tests/test_likelihood.py::test_no_positional_access_to_the_draws guards it.
+
+
+def r3_direct(logsfr, z, a0, a1, a2, aq=0.):
+    """log10 R3 = log10([OIII]5007/Hbeta), INTRINSIC (dereddened).
+
+        log10 R3 = a0 + a1 u + aq u^2 + a2 (z - Z_PIV),   u = logSFR - 0.6
+
+    aq is the QUADRATIC term. It defaults to zero only so a linear comparison
+    can be written explicitly; the fitted model always passes it. It used to be
+    absent from this function and bolted on by each caller -- src/figures.py
+    added `+ rr[RIX['aq']] * u**2` to the return value while src/forecast.py
+    wrote the whole quadratic inline -- so log R3 had two implementations that
+    happened to agree.
+
+    TRAP 1: R3 is the 5007 line ALONE. Consumers must add the unresolved
+    pair factor (config.LOG_OIII_DOUBLET) where both lines are meant.
     TRAP 2: LINEAR in z with no boundary freeze, unlike sanders_R3 which
-    clips in metallicity. Callers evaluating outside R3R2_ZRANGE (zeus21
-    goes to z ~ 35) MUST clip z first.'''
-    """log10 R3 = log10([OIII]5007/Hbeta), INTRINSIC (dereddened)."""
-    return a0 + a1 * (logsfr - R3R2_SFR_PIV) + a2 * (z - R3R2_Z_PIV)
+    clips in metallicity. Callers evaluating outside R3R2_ZRANGE (zeus21 goes
+    to z ~ 35) MUST clip z first.
+    """
+    u = logsfr - R3R2_SFR_PIV
+    return a0 + a1 * u + aq * u * u + a2 * (z - R3R2_Z_PIV)
+
+
+def dr3_dlogsfr(logsfr, a1, aq=0.):
+    """LOCAL slope d(log10 R3)/d(log10 SFR) = a1 + 2 aq u.
+
+    It is this, not a1, that enters the effective luminosity-SFR slope and the
+    line-scatter budget. Exported so the three former call sites cannot each
+    write it out slightly differently.
+    """
+    return a1 + 2. * aq * (logsfr - R3R2_SFR_PIV)
+
 
 def r2_direct(logsfr, z, b0, b1, b2):
-    '''log10 R2 = log10([OII]3727 doublet/Hbeta), INTRINSIC (dereddened).
-    The calibration data already sum the doublet: do NOT apply a doublet
-    factor to [OII]. Same z-clipping requirement as r3_direct.'''
-    """log10 R2 = log10([OII]3727 doublet/Hbeta), INTRINSIC (dereddened).
-    NOTE the doublet is already summed in the calibration data -- do NOT apply
-    a doublet factor to [OII] (unlike [OIII], where R3 is the 5007 line alone)."""
+    """log10 R2 = log10([OII]3727/Hbeta), INTRINSIC (dereddened).
+
+        log10 R2 = b0 + b1 u + b2 (z - Z_PIV),   u = logSFR - 0.6
+
+    LINEAR by construction: Sanders+24 give log R2 as linear in metallicity, so
+    composing with a Z(SFR) relation close to linear leaves it straight. The
+    calibration data already sum the 3726/3729 pair, so no extra factor is
+    applied here -- unlike R3, which is the 5007 line alone. Same z-clipping
+    requirement as r3_direct.
+    """
     return b0 + b1 * (logsfr - R3R2_SFR_PIV) + b2 * (z - R3R2_Z_PIV)
 
-def logR_direct(line, logsfr, z, rr):
-    """Dispatch on line name; rr is the 9-vector in R3R2_NAMES order."""
-    return (r3_direct(logsfr, z, *rr[:3]) if line.startswith('OIII')
-            else r2_direct(logsfr, z, *rr[3:6]))
-
-def sigma_int_direct(line, rr):
-    return float(rr[6]) if line.startswith('OIII') else float(rr[7])
 
 # Calibration validity: the fit spans z = 3.8-8.9 and logSFR = -1.5..2.5 for the
 # flag==1 sample. Beyond z ~ 9 the b2 term is EXTRAPOLATED and is the dominant
 # model uncertainty on [OII] (0.2 dex at z=8 vs the metallicity route, growing).
-R3R2_ZRANGE = (3.8, 8.9)
-R3R2_SFRRANGE = (-1.5, 2.5)
+#
+# R3R2_ZRANGE and R3R2_SFRRANGE are IMPORTED FROM config at the top of this
+# module. They used to be re-assigned HERE as well, shadowing the import with
+# equal values -- so a change in config would silently not reach any consumer
+# that imported them from model. The duplicate assignment was removed
+# 2026-08-24; do not add it back.

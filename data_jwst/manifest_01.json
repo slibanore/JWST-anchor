@@ -45,7 +45,11 @@
    "desc": "Z-SFR individual galaxies, harmonized"
   }
  },
+ "facts": {
+  "z_dec_max": 6.9274,
+  "z_half_max": 6.3
+ },
  "data_dir": "/mnt/DATA/coding/LIMhighz_JWST/data_jwst",
- "module_hash": "595dd4d1f121",
- "git": "nogit"
+ "module_hash": "2ac4609cccfe",
+ "git": "c333e91"
 }

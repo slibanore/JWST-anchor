@@ -134,7 +134,14 @@ def test_no_positional_access_to_the_draws():
     import ast as _ast
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     bad = []
-    for rel in ('src/figures.py',):
+    # src/forecast.py and the notebooks were NOT scanned until 2026-08-24,
+    # although this docstring claimed to guard every consumer. They happen to be
+    # correct; the guard now covers them.
+    import glob as _glob
+    targets = ['src/figures.py', 'src/forecast.py', 'src/model.py']
+    targets += sorted(os.path.relpath(f, root)
+                      for f in _glob.glob(os.path.join(root, 'notebooks', '*.py')))
+    for rel in targets:
         f = os.path.join(root, rel)
         if not os.path.exists(f):
             continue
@@ -211,6 +218,134 @@ def test_measurement_offdiagonal_is_exact():
     assert np.allclose(c01, expect, atol=1e-14), 'off-diagonal is not analytic'
 
 
+def test_nine_vector_api_is_gone():
+    """The positional dispatchers are DELETED, not merely unused.
+
+    src/model.py carried R3R2_NAMES (nine entries, no aq) with logR_direct() and
+    sigma_int_direct() indexing the draws by number. Under the real
+    ratios.PAR_NAMES, rr[3:6] is (aq, b0, b1) passed as (b0, b1, b2), and
+    rr[6], rr[7] are b2 and sigma_int_R3 returned as the two intrinsic scatters.
+    Nothing called them -- but this is the fourth time a positional access to
+    this vector has silently read the wrong parameter, so the API is removed
+    rather than left available."""
+    import src.model as mz
+    for name in ('R3R2_NAMES', 'logR_direct', 'sigma_int_direct'):
+        assert not hasattr(mz, name), (
+            f'model.{name} is back; it indexes the draws positionally and '
+            'predates aq')
+    # and the vector itself has exactly one definition, with aq at index 3
+    from src.ratios import PAR_NAMES
+    assert PAR_NAMES.index('aq') == 3 and len(PAR_NAMES) == 10
+
+
+def _th(**over):
+    th = dict(dkappa=-0.22, p_Ha=1.34, f_Ha=0.91, A1_dust=0.32, q_dust=1.87,
+              r_dust=-0.23, sigma_A=0.74, beta1=-0.01, n_att=0.60,
+              sigma_MUV=0.80, dsigma_MUV_dz=0.22, sigma_break=8.0)
+    th.update(over)
+    return th
+
+
+def _rr():
+    """A draws row in ratios.PAR_NAMES order."""
+    import numpy as _np
+    from src.ratios import PAR_NAMES
+    v = dict(a0=0.796, a1=0.087, a2=-0.010, aq=-0.007, b0=-0.002, b1=0.264,
+             b2=-0.163, sigma_int_R3=0.121, sigma_int_R2=0.237, rho=-0.007)
+    return _np.array([v[n] for n in PAR_NAMES])
+
+
+def _forecast_with_frozen_edges():
+    """src.forecast with the two data-derived freeze redshifts pinned.
+
+    They are normally read from notebook 01's manifest, which a clone need not
+    have. Overriding the two accessors keeps the test independent of the data
+    tree while still exercising the real code path."""
+    import src.forecast as FC
+    FC.z_dust_max = lambda: 6.3
+    FC.z_dec_max = lambda: 7.0
+    return FC
+
+
+def test_cov_ln_pair_matches_sigma_line_on_the_diagonal():
+    """cov_ln_pair(L, L) must equal sigma_line_dex(L)^2 ln10^2.
+
+    It did not: the intrinsic term was applied only for l1 != l2 (through rho),
+    so the diagonal was short by sigma_int_L^2 ln10^2 -- for [OIII] the largest
+    non-dust contribution. A cross-spectrum code that called the pair function
+    for a line with itself would have got an [OIII] auto-variance missing its
+    intrinsic scatter, silently."""
+    FC = _forecast_with_frozen_edges()
+    th, rr, ln10 = _th(), _rr(), np.log(10.)
+    for line in ('Ha', 'Hb', 'OIII', 'OII'):
+        for s_ in (0.5, 1.0, 1.5):
+            got = FC.cov_ln_pair(th, line, line, rr, logsfr=s_, z=5.3)
+            want = FC.sigma_line_dex(th, line, rr, logsfr=s_, z=5.3)**2 * ln10**2
+            assert abs(got - want) < 1e-12 * max(abs(want), 1.), (line, s_, got, want)
+    # off-diagonal: rho enters ONLY between the two oxygen lines, and setting
+    # rho to zero must change that pair and nothing else
+    rr0 = rr.copy()
+    from src.ratios import PAR_NAMES
+    rr0[PAR_NAMES.index('rho')] = 0.
+    assert FC.cov_ln_pair(th, 'OIII', 'OII', rr) != FC.cov_ln_pair(th, 'OIII', 'OII', rr0)
+    assert FC.cov_ln_pair(th, 'Ha', 'Hb', rr) == FC.cov_ln_pair(th, 'Ha', 'Hb', rr0)
+
+
+def test_line_scatter_grows_with_redshift():
+    """sigma_line_dex must use sigma_MUV(z), not the sampled sigma_MUV.
+
+    It read th['sigma_MUV'] directly and used z only for the dust term, so the
+    forecast's line scatter was flat in redshift while the model paper's
+    headline result is that sigma_MUV grows by ~0.22 per unit z above z = 8.
+    SPHEREx reaches z = 9.3 (Hbeta), 9.0 ([OIII]) and 12.4 ([OII])."""
+    FC = _forecast_with_frozen_edges()
+    rr = _rr()
+    # r_dust = 0 ISOLATES the sigma_MUV(z) dependence. With it non-zero the
+    # scatter varies with z below the break too, through the dust argument --
+    # which is correct, and would make this test pass for the wrong reason.
+    th = _th(r_dust=0.0)
+    below = [FC.sigma_line_dex(th, 'Hb', rr, z=z) for z in (5.0, 6.5, 8.0)]
+    assert max(below) - min(below) < 1e-12, (
+        'below the break the slope must have NO effect: ' + str(below))
+    assert FC.sigma_line_dex(th, 'Hb', rr, z=9.5) > below[0], (
+        'above the break the scatter must grow')
+    assert (FC.sigma_line_dex(th, 'Hb', rr, z=12.5)
+            > FC.sigma_line_dex(th, 'Hb', rr, z=9.5)), 'and keep growing'
+    # and a run that did not sample the slope must be flat everywhere
+    flat = _th(r_dust=0.0, dsigma_MUV_dz=0.0, sigma_break=0.0)
+    assert abs(FC.sigma_line_dex(flat, 'Hb', rr, z=12.) 
+               - FC.sigma_line_dex(flat, 'Hb', rr, z=5.)) < 1e-12
+    # the keys are ASSERTED, never defaulted: a missing one would silently
+    # restore the flat behaviour this test exists to forbid
+    try:
+        FC.sigma_line_dex({k: v for k, v in th.items()
+                           if k != 'dsigma_MUV_dz'}, 'Hb', rr)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError('a missing dsigma_MUV_dz was silently defaulted')
+
+
+def test_redshift_freezes_are_independent():
+    """Three trends, three data ranges, three freezes. beta1 used to be frozen
+    at the RATIO ceiling (8.9) rather than at the decrement sample's own limit,
+    about two units of redshift too far."""
+    FC = _forecast_with_frozen_edges()
+    th, rr = _th(), _rr()
+    logL = FC.make_logL_of(th, rr)
+    # dust freezes at 6.3: Halpha is flat in z above it at fixed SFR
+    assert abs(logL('Ha', 1.5, 8.0) - logL('Ha', 1.5, 6.3)) < 1e-12
+    assert logL('Ha', 1.5, 5.0) != logL('Ha', 1.5, 6.3)
+    # ratios freeze at R3R2_ZRANGE[1]; [OII] is flat above it once the
+    # decrement freeze has also bitten
+    import config as _C
+    zr = _C.R3R2_ZRANGE[1]
+    assert abs(logL('OII', 1.5, zr + 3.) - logL('OII', 1.5, zr)) < 1e-12
+    # a vector z must work: this was float(np.clip(...)) and raised
+    out = logL('OIII', np.array([0.5, 1.0, 1.5]), 6.0)
+    assert np.shape(out) == (3,)
+
+
 if __name__ == '__main__':
     d = _simulate()
     print('census:', d.census())
@@ -219,9 +354,13 @@ if __name__ == '__main__':
     est_n = _mle(_ignore_limits(d))
     for k in ('a0', 'a1', 'aq', 'b0', 'b1', 's3', 's2', 'rho'):
         print(f'{k:6s} {TRUTH[k]:+8.3f} {est[k]:+10.3f} {est_n[k]:+10.3f}')
-    for fn in (test_r3_quadratic_is_in_the_model_and_r2_is_not,
-               test_no_positional_access_to_the_draws,
-               test_censored_fit_recovers_truth, test_ignoring_limits_biases_the_fit,
-               test_group_masks_must_partition, test_measurement_offdiagonal_is_exact):
+    # NAME-DRIVEN, as in test_conventions.py and test_data.py. This block used
+    # to list the test functions by hand, so a test added to the file was never
+    # run by `python tests/test_likelihood.py` -- which is how a suite quietly
+    # stops covering what it claims to.
+    fns = [v for k, v in sorted(globals().items())
+           if k.startswith('test_') and callable(v)]
+    for fn in fns:
         fn()
         print('PASS', fn.__name__)
+    print(f'\n{len(fns)} likelihood tests passed')

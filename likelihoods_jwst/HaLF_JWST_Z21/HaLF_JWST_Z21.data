@@ -22,6 +22,12 @@ HaLF_JWST_Z21.aha_prior_sigma = 0.30
 HaLF_JWST_Z21.aha_prior_z = 5.0
 HaLF_JWST_Z21.aha_prior_logsfr = 1.0
 
+# Gaussian prior on the Halpha calibration offset dkappa. SWITCHABLE and OFF by
+# default as of 2026-08-24 -- it used to be applied unconditionally with the
+# width living ONLY here, unreachable from config and unrecorded in any tag.
+# All three are REWRITTEN AT LAUNCH from config.DKAPPA_PRIOR / Flags.
+HaLF_JWST_Z21.use_dkappa_prior = False
+HaLF_JWST_Z21.dkappa_prior_mean = 0.0
 HaLF_JWST_Z21.dkappa_prior_sigma = 0.3
 HaLF_JWST_Z21.use_nuisance = ['A1_dust', 'q_dust', 'r_dust', 'alphastar', 'betastar', 'dkappa', 'dlog10epsstardz', 'dsigma_MUV_dz', 'f_Ha', 'log10_Mc', 'log10_epsstar', 'p_Ha', 'sigma_A', 'sigma_MUV']
 
@@ -39,6 +45,8 @@ HaLF_JWST_Z21.sigma_MUV_floor = 0.05
 # It was use_alpha2 while the parameter was alpha2; both names are retired.
 # Rewritten at launch from config.Flags.rdust.
 # minimum fractional error on Phi, as in the UVLF modules
+# minError / minError_lensed / lensed_ids are REWRITTEN AT LAUNCH from
+# config.MIN_ERROR, config.MIN_ERROR_LENSED and config.LENSED_IDS.
 HaLF_JWST_Z21.minError = 0.20
 HaLF_JWST_Z21.minError_lensed = 0.30
 HaLF_JWST_Z21.lensed_ids = [2]

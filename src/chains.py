@@ -36,7 +36,7 @@ number as an upper bound for budgeting and trust the production-measured rate.
 import subprocess, glob, time, json, signal, shutil
 from config import (BASE as NEW_BASE, GALLUMI_DIR, MP_DIR, CLASS_DIR,
                     ANALYSIS_DIR, DATA_DIR as JWST_DIR, CHAIN_DIR,
-                    fig_dir)
+                    fig_dir, EDGE_FRAC_REPORT, EDGE_FRAC_QUOTE)
 import os
 import numpy as np
 import matplotlib.pyplot as plt
@@ -541,7 +541,102 @@ def _wpct(x, w, qs):
     return np.percentile(np.repeat(x, w.astype(int)), qs)
 
 
-def mp_report(pattern, param_file, strict=0.01, edge_frac=0.05, corr_min=0.5):
+def summarize(d, cols, names, flags, out=None, fixed=None,
+              edge_frac=EDGE_FRAC_QUOTE, label='parameter'):
+    """The posterior summary the papers quote. ONE implementation.
+
+    Notebooks 03, 04 and 06 each carried a copy of this -- the same weighted
+    quantiles, the same edge test written with a bare 0.02, the same if/elif
+    choosing between an interval and a limit. Three copies of the rule that
+    decides how every number in the paper is PRESENTED.
+
+    BOTH quotes are always computed and always printed:
+
+      band       median +hi -lo, the two-sided interval
+      95% upper  the 95th percentile
+      95% lower  the 5th percentile
+
+    `suggested` records which one the edge test points to, and `quote` is that
+    one, so anything reading the old JSON keys is unchanged. Printing both is
+    deliberate: the threshold is brittle. sigma_A sat at edge_lo = 0.0192 in
+    halpha_aha and 0.0244 in the joint run -- two posteriors agreeing to
+    0.15 sigma -- and flipped from `0.830 +0.393 -0.529` to `< 1.415 (95%)`
+    purely by crossing 0.02. Which to put in the table is a judgement made
+    against the prior-versus-posterior figure, not by a number crossing a
+    threshold, and the notebook should show both so that judgement can be made.
+
+    A further caution the printout carries: the edge fraction is measured
+    relative to the PRIOR RANGE, so a deliberately generous box makes the band
+    wide and a broad-but-perfectly-normal posterior trips the test. Compare the
+    occupancy against `flat` (= edge_frac by construction) before reading a
+    'WALL' into it.
+
+    Parameters
+    ----------
+    d, cols : the loaded chain and its column map
+    names   : the parameters to summarize, in print order
+    flags   : the Flags object -- prior ranges come from config.varying(flags),
+              so a summary can never be scored against ranges its chain was not
+              sampled under
+    out     : path for the JSON, or None
+    fixed   : {name: value} written under '_fixed' (the pinned backbone)
+    """
+    from config import varying
+    w = d[:, 0] / d[:, 0].sum()
+    pr = varying(flags)
+
+    def wq(x, q):
+        i = np.argsort(x)
+        cw = np.cumsum(w[i])
+        return float(np.interp(q, cw / cw[-1], x[i]))
+
+    print(f'{label:18s} {"median":>9s} {"+":>7s} {"-":>7s} {"95% up":>9s} '
+          f'{"95% low":>9s} {"edge lo":>8s} {"edge hi":>8s}  suggested')
+    S = {}
+    for n in names:
+        x = d[:, cols[n]]
+        lo, med, hi = (wq(x, q) for q in (0.16, 0.5, 0.84))
+        mu, sd = wstats(x, w)
+        plo, phi = pr[n][1], pr[n][2]
+        span = phi - plo
+        f_lo = float(w[(x - plo) < edge_frac * span].sum())
+        f_hi = float(w[(phi - x) < edge_frac * span].sum())
+        up95, lo95 = wq(x, 0.95), wq(x, 0.05)
+        band = f'{med:+.3f} +{hi-med:.3f} -{med-lo:.3f}'
+        if f_lo > edge_frac and f_hi > edge_frac:
+            suggested, limit = 'prior-dominated', None
+            quote = f'{lo95:+.3f} to {up95:+.3f} (90%)'
+        elif f_lo > edge_frac:                 # mass at the LOW wall
+            suggested, limit = 'limit (upper)', up95
+            quote = f'< {up95:+.3f} (95%)'
+        elif f_hi > edge_frac:                 # mass at the HIGH wall
+            suggested, limit = 'limit (lower)', lo95
+            quote = f'> {lo95:+.3f} (95%)'
+        else:
+            suggested, limit, quote = 'band', None, band
+        S[n] = dict(median=med, lo=lo, hi=hi, mean=float(mu), sd=float(sd),
+                    edge_lo=f_lo, edge_hi=f_hi, limit95=limit, quote=quote,
+                    quote_band=band, limit95_upper=up95, limit95_lower=lo95,
+                    suggested=suggested, edge_frac=edge_frac)
+        print(f'{n:18s} {med:+9.3f} {hi-med:+7.3f} {med-lo:+7.3f} {up95:+9.3f} '
+              f'{lo95:+9.3f} {f_lo:8.3f} {f_hi:8.3f}  {suggested}')
+    print(f'\n  edge fractions are measured within {edge_frac:.0%} of the prior '
+          f'range; a FLAT density puts exactly {edge_frac:.0%} there, so compare '
+          'against that\n  rather than against zero. A generous prior box widens '
+          'the band and makes a broad posterior look piled.')
+    print('  BOTH quotes are printed for every parameter. `suggested` is what '
+          'the threshold points to,\n  not a decision -- read the '
+          'prior-versus-posterior figure before choosing what goes in the table.')
+    if fixed:
+        S['_fixed'] = {k: float(v) for k, v in fixed.items()}
+    if out:
+        json.dump(S, open(out, 'w'), indent=1)
+        print(f'\n-> {out}')
+    return S
+
+
+def mp_report(pattern, param_file, strict=0.01, edge_frac=EDGE_FRAC_REPORT,
+              corr_min=0.5):
     """One-stop report for a MontePython run. Prints a table and returns a dict.
 
     Computes, per varying parameter:
@@ -554,8 +649,13 @@ def mp_report(pattern, param_file, strict=0.01, edge_frac=0.05, corr_min=0.5):
       best       the global bestfit row (min -lnL). (best-median)/std is flagged
                  when >1: on a curved ridge the ML point sits far from the
                  marginal bulk (do not quote bestfits as typical values).
-      edge       fraction of posterior weight in the outer `edge_frac` (default
-                 5%) of the prior range, each side. A flat density puts exactly
+      edge       fraction of posterior weight in the outer `edge_frac` of the
+                 prior range, each side. config.EDGE_FRAC_REPORT (5 per cent),
+                 the DIAGNOSTIC band -- NOT config.EDGE_FRAC_QUOTE (2 per cent),
+                 which is the narrower band the quoting rule uses. The two
+                 answer different questions and used to share the name 'edge',
+                 so betastar's occupancy read as 6.3 per cent here and 2.6 per
+                 cent in the summary of the same chain. A flat density puts exactly
                  edge_frac there; 'WALL?' flags fraction > edge_frac/2, i.e. the
                  likelihood has NOT closed the tail and the prior is doing the
                  cutting (the beta* case: 4% within the last 3% of range).

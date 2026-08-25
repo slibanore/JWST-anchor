@@ -19,6 +19,7 @@ independently parsed columns together -- are what catch that class of error.
 Reference values live in config.REGRESSION so the tests and the notebooks
 cannot disagree about what "correct" means.
 """
+import json
 import os
 import sys
 
@@ -106,6 +107,16 @@ def test_decrement_rows_and_flags():
     assert len(a) == 51
     assert np.all(a[:, 4] > 0), 'non-positive decrement'
     assert np.all((a[:, 0] > 3.5) & (a[:, 0] < 8.0)), 'redshift outside the sample'
+    # The LAST redshift this sample reaches is where beta1's trend must be
+    # frozen when the forecast evaluates the model beyond the fitted range. It
+    # used to be frozen at the RATIO calibration's ceiling (8.9) instead --
+    # a different sector's data range, about two units of redshift too far.
+    # Notebook 01 measures it and records it; nothing may hardcode a copy.
+    mf = f'{D}/manifest_01.json'
+    if os.path.exists(mf) and 'facts' in json.load(open(mf)):
+        assert abs(C.data_fact('z_dec_max') - float(a[:, 0].max())) < 1e-9, (
+            'manifest_01 facts.z_dec_max disagrees with the data file; '
+            're-run 01_build_datasets')
 
 
 # ---------------------------------------------------------------- Z-SFR

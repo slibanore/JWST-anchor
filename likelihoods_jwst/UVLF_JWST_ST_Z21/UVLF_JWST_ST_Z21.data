@@ -19,6 +19,8 @@ UVLF_JWST_ST_Z21.use_nuisance = ['alphastar', 'betastar', 'dlog10epsstardz', 'ds
 # defaults: a committed file must never assert one run's configuration.
 # switches Mc(z); rewritten at launch from config.Flags
 # error floors on Phi; lensed sets omit the magnification systematic
+# minError / minError_lensed / lensed_ids are REWRITTEN AT LAUNCH from
+# config.MIN_ERROR, config.MIN_ERROR_LENSED and config.LENSED_IDS.
 UVLF_JWST_ST_Z21.minError = 0.20
 UVLF_JWST_ST_Z21.minError_lensed = 0.30
 UVLF_JWST_ST_Z21.lensed_ids = [2, 3]

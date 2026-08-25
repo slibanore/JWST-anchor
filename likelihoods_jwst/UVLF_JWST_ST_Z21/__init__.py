@@ -32,7 +32,10 @@ class UVLF_JWST_ST_Z21(Likelihood):
         self.points, self.weights = np.polynomial.legendre.leggauss(25)
 
         # 8 columns: z_eff z1 z2 MUV width Phi err dset(1=Donnan,2=B22,3=GLIMPSE)
-        minError = 0.2
+        # NOTE a local `minError = 0.2` sat here until 2026-08-24. It was DEAD --
+        # the floor below reads self.minError from the .data -- but it looked
+        # authoritative, and the convention test greps for `self.minError\w*`
+        # so it could not see it. The floors come from config via install().
         self.UVLF_JWST = np.loadtxt(data.path["data"] + "/UVLF/UVLF_JWST.txt")
 
         # dataset selection (lensed flag): 1 = Donnan blank-field, 2 = Bouwens+22

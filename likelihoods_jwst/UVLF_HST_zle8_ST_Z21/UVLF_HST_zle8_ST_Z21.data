@@ -20,6 +20,8 @@ UVLF_HST_zle8_ST_Z21.use_nuisance = ['alphastar', 'betastar', 'dlog10epsstardz',
 # defaults: a committed file must never assert one run's configuration.
 # switches Mc(z); rewritten at launch from config.Flags
 # error floor on Phi (blank field; no lensed rows in this module)
+# minError / minError_lensed / lensed_ids are REWRITTEN AT LAUNCH from
+# config.MIN_ERROR, config.MIN_ERROR_LENSED and config.LENSED_IDS.
 UVLF_HST_zle8_ST_Z21.minError = 0.20
 
 # extrapolate the beta tabulation above z = 8 to undust the
