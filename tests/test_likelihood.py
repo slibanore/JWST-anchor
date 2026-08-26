@@ -239,12 +239,30 @@ def test_nine_vector_api_is_gone():
 
 
 def _th(**over):
+    """A theta dict in the form the forecast consumes.
+ 
+    sigma_z_model is REQUIRED, never defaulted, so the default here is explicit
+    too. It is 'broken' because the tests below were written against the
+    one-sided form and its break at z = 8 is what several of them assert on;
+    _th_acc is the fiducial-form counterpart."""
     th = dict(dkappa=-0.22, p_Ha=1.34, f_Ha=0.91, A1_dust=0.32, q_dust=1.87,
               r_dust=-0.23, sigma_A=0.74, beta1=-0.01, n_att=0.60,
+              sigma_z_model='broken',
               sigma_MUV=0.80, dsigma_MUV_dz=0.22, sigma_break=8.0)
     th.update(over)
     return th
+ 
 
+def _th_acc(**over):
+    """The same, under the fiducial accretion form.
+ 
+    sigma^2(z) = sigma_MUV^2 + sigma_acc^2 [g(z)/g(5)]^(2 eta), g = (1+z)H(z).
+    sigma_MUV is the FLOOR here, not the value at the pivot, so it is lowered
+    to keep sigma(5) near the broken form's 0.80."""
+    th = _th(sigma_z_model='acc', sigma_MUV=0.77, sigma_acc=0.22)
+    th.pop('dsigma_MUV_dz'), th.pop('sigma_break')
+    th.update(over)
+    return th
 
 def _rr():
     """A draws row in ratios.PAR_NAMES order."""
@@ -264,6 +282,7 @@ def _forecast_with_frozen_edges():
     import src.forecast as FC
     FC.z_dust_max = lambda: 6.3
     FC.z_dec_max = lambda: 7.0
+    FC.z_uvlf_max = lambda: 12.5
     return FC
 
 
@@ -325,7 +344,50 @@ def test_line_scatter_grows_with_redshift():
     else:
         raise AssertionError('a missing dsigma_MUV_dz was silently defaulted')
 
-
+def test_scatter_under_the_accretion_form():
+    """The fiducial sigma(z): sigma^2 = sigma_MUV^2 + sigma_acc^2 [g/g5]^(2 eta).
+ 
+    Three properties the broken form does not have, and one it shares.
+    NO BREAK: the scatter grows from the lowest redshift the forecast touches,
+    so a test that only checks "above 8" would pass for the wrong reason.
+    FROZEN: held at z_uvlf_max, which is the reason this form replaced the
+    other one -- oLIMpus evaluates sigma(z) on the zeus21 grid to z ~ 35.
+    NESTED: sigma_acc = 0 is exactly constant scatter.
+    ASSERTED, not defaulted: same as the broken form.
+    """
+    FC = _forecast_with_frozen_edges()
+    rr = _rr()
+    th = _th_acc(r_dust=0.0)                # isolate sigma_MUV(z) from the dust
+    zs = [4.0, 5.0, 6.5, 8.0, 9.5, 12.5]
+    s = [FC.sigma_line_dex(th, 'Hb', rr, z=z) for z in zs]
+    assert all(b > a for a, b in zip(s, s[1:])), (
+        'the accretion form has no break: the scatter must grow at EVERY '
+        f'redshift, got {list(zip(zs, s))}')
+    # frozen above z_uvlf_max, which _forecast_with_frozen_edges pins at 12.5
+    for z in (14., 20., 35.):
+        assert abs(FC.sigma_line_dex(th, 'Hb', rr, z=z) - s[-1]) < 1e-12, (
+            f'sigma(z) is not frozen above z_uvlf_max at z = {z}')
+    # sigma_acc = 0 is the constant-scatter null, exactly
+    flat = _th_acc(r_dust=0.0, sigma_acc=0.0)
+    assert abs(FC.sigma_line_dex(flat, 'Hb', rr, z=12.)
+               - FC.sigma_line_dex(flat, 'Hb', rr, z=5.)) < 1e-12, (
+        'sigma_acc = 0 must recover constant scatter: the null must be nested')
+    # the two forms are NOT interchangeable, which is why the key is asserted
+    assert (FC.sigma_line_dex(_th(r_dust=0.0), 'Hb', rr, z=9.5)
+            != FC.sigma_line_dex(th, 'Hb', rr, z=9.5)), (
+        'broken and acc give the same answer at z = 9.5, so this test cannot '
+        'tell them apart -- change the fiducial numbers, not this assertion')
+    # missing keys ASSERT. Both of them: a th with the model named but no
+    # amplitude, and a th with the amplitude but no model.
+    for drop in ('sigma_acc', 'sigma_z_model'):
+        try:
+            FC.sigma_line_dex({k: v for k, v in th.items() if k != drop},
+                              'Hb', rr)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(f'a missing {drop} was silently defaulted')
+        
 def test_redshift_freezes_are_independent():
     """Three trends, three data ranges, three freezes. beta1 used to be frozen
     at the RATIO ceiling (8.9) rather than at the decrement sample's own limit,

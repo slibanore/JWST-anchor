@@ -152,7 +152,14 @@ def test_pinned_sigma_inherits_its_form():
     # so launch and figures must read the SOURCE flag instead
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     lg = open(os.path.join(root, 'src', 'launch.py')).read()
-    assert "C.source_flag(flags.backbone_from, 'sigma_break'" in lg
+    assert "C.source_flag(flags.backbone_from, 'sigma_break'" in lg, (
+        "the broken form's break redshift must still be inherited: the eight "
+        'legacy chains are the broken variant and pinned Halpha runs read it')
+    assert "C.source_flag(flags.backbone_from, 'sigma_z_model'" in lg, (
+        'launch must inherit the sigma(z) MODEL from the source manifest as '
+        'well as the amplitude. fixed() pins whichever growth parameter the '
+        'source sampled; applying a pinned sigma_acc through the broken '
+        'formula is a different model, not a small error')
     fg = open(os.path.join(root, 'src', 'figures.py')).read()
     assert "source_flag(run.flags.get('backbone_from'" in fg
     assert hasattr(C, 'source_flag')
@@ -506,9 +513,11 @@ def test_install_writes_every_switch_each_module_reads():
     if not os.path.isdir(lik):
         return
     RUNTIME = {'use_dsigma_MUV_dz', 'sigma_break', 'z_piv_sigma', 'use_mcz',
+               'sigma_z_model', 'sigma_acc_index', 'acc_omegas',
+               'z_sigma_freeze',
                'use_dustz', 'use_rdust', 'use_beta1', 'dataset_ids',
                'use_aha_prior', 'use_dkappa_prior', 'minError',
-               'minError_lensed', 'lensed_ids'}
+               'minError_lensed', 'lensed_ids'}       
     written = {}
     saved = (L._set_attr, L.shutil.copytree, L.shutil.copy, L.os.makedirs)
 
@@ -526,9 +535,15 @@ def test_install_writes_every_switch_each_module_reads():
     # manifest is readable, and faking it makes json.load fail on a file that
     # is not there. copytree is stubbed, so a missing module is harmless.
     try:
-        for flags in (C.Flags(sector='joint', dsig=True, sigma_break=8.),
-                      C.Flags(sector='halpha'),
-                      C.Flags(sector='uvlf', dsig=True, sigma_break=8., dustz=True)):
+
+        cases = [C.Flags(sector='halpha')]
+        for _m in C.SIGMA_Z_MODELS:
+            _b = 8. if _m == 'broken' else 0.
+            cases += [C.Flags(sector='joint', dsig=True,
+                              sigma_z_model=_m, sigma_break=_b),
+                      C.Flags(sector='uvlf', dsig=True, dustz=True,
+                              sigma_z_model=_m, sigma_break=_b)]
+        for flags in cases:
             written.clear()
             L.install(flags, verbose=False)   # NO except: a failure here is real
             assert written, 'install() wrote nothing -- the stub is wrong'
@@ -742,6 +757,36 @@ def test_irrelevant_flags_are_normalized():
     assert C.Flags(sector='joint', lens_uvlf=False) != C.Flags(sector='joint')
     assert C.Flags(sector='joint', dsig=True) != C.Flags(sector='joint')
 
+    for sec in ('uvlf', 'joint'):
+        a = C.Flags(sector=sec, jwst_uvlf=False, lens_uvlf=False)
+        b = C.Flags(sector=sec, jwst_uvlf=False, lens_uvlf=True)
+        assert a == b, (
+            f'{sec} without the JWST file: lens_uvlf still reaches the tag '
+            f'({C.make_tag(a)} vs {C.make_tag(b)}) although it selects nothing')
+        assert C.experiments(a) == C.experiments(b), (sec, 'experiments differ')
+        # Normalised to FALSE, so the token is always present and the BARE tag
+        # `uvlf_hstonly` is unreachable from any Flags object. That matters:
+        # LEGACY_TAGS maps it to the pre-grammar chain UVLF_astro_z21_hst_v2,
+        # which has no manifest, so run_guard would LOAD it after printing
+        # 'Flags NOT verified'.
+        assert 'nolensUV' in C.make_tag(a), C.make_tag(a)
+    assert not any(C.make_tag(C.Flags(sector='uvlf', jwst_uvlf=False,
+                                      lens_uvlf=x)) in C.LEGACY_TAGS
+                   for x in (True, False)), (
+        'an hstonly Flags resolves to a LEGACY_TAGS alias: a pre-grammar chain '
+        'under a different parametrisation would be silently loaded')
+    # ...but it must survive when the JWST file IS in
+    assert C.Flags(sector='uvlf', lens_uvlf=False) != C.Flags(sector='uvlf')
+    # hst_zle8 selects a DIFFERENT dataset (51 points vs 61), so it must reach
+    # the tag -- but only where it acts: with the JWST block in, the zle8
+    # module is used regardless and the flag means nothing.
+    z8 = C.Flags(sector='uvlf', jwst_uvlf=False, hst_zle8=True)
+    zf = C.Flags(sector='uvlf', jwst_uvlf=False, hst_zle8=False)
+    assert C.experiments(z8) == ['UVLF_HST_zle8_ST_Z21'], C.experiments(z8)
+    assert C.experiments(zf) == ['UVLF_HST_ST_Z21'], C.experiments(zf)
+    assert C.make_tag(z8) != C.make_tag(zf), 'hst_zle8 must reach the tag'
+    assert C.Flags(sector='uvlf', hst_zle8=True) == C.Flags(sector='uvlf'), (
+        'hst_zle8 is inert with the JWST block in and must be normalised away')
 
 def test_tags_are_unique_per_configuration():
     """A tag is a COMPLETE description of the configuration: two runs may share
@@ -772,15 +817,119 @@ def test_sampled_and_fixed_are_disjoint():
 
 def test_switchable_parameters_leave_the_vector():
     """Disabled parameters are REMOVED, not fixed at zero, so no prior volume is
-    spent on them and the proposal covariance is dimensioned correctly."""
+    spent on them and the proposal covariance is dimensioned correctly.
+ 
+    The sigma(z) half is written over BOTH models because the growth parameter
+    is now NAMED BY the model: 'acc' declares sigma_acc, 'broken' declares
+    dsigma_MUV_dz. Pinning the literal 'dsigma_MUV_dz' is what made this test
+    fail the moment 'acc' became the default -- correctly, but for the wrong
+    reason: a test that names one model cannot see the failure that matters,
+    which is use_nuisance handing MontePython a name the .param file never
+    declares. That is what the 'other not in' and use_nuisance assertions are.
+    """
     on, off = C.Flags(sector='joint'), C.Flags(sector='joint', rdust=False, b1=False)
-    assert 'r_dust' in C.varying(on) and 'r_dust' not in C.varying(off)
-    assert 'beta1' in C.varying(on) and 'beta1' not in C.varying(off)
-    assert len(C.varying(off)) == len(C.varying(on)) - 2
-    d_on, d_off = C.Flags(sector='uvlf', dsig=True), C.Flags(sector='uvlf')
-    assert 'dsigma_MUV_dz' in C.varying(d_on)
-    assert 'dsigma_MUV_dz' not in C.varying(d_off)
+    assert 'r_dust' in C.varying(on), 'r_dust must be sampled when rdust=True'
+    assert 'r_dust' not in C.varying(off), 'rdust=False must REMOVE r_dust'
+    assert 'beta1' in C.varying(on), 'beta1 must be sampled when b1=True'
+    assert 'beta1' not in C.varying(off), 'b1=False must REMOVE beta1'
+    assert len(C.varying(off)) == len(C.varying(on)) - 2, (
+        'two flags off must drop exactly two parameters, not fix them at zero')
+ 
+    base = dict(sector='uvlf', lens_uvlf=False, dustz=True)
+    for model in C.SIGMA_Z_MODELS:
+        want = C.sigma_z_name(model)
+        other = C.sigma_z_name([m for m in C.SIGMA_Z_MODELS if m != model][0])
+        brk = 8.0 if model == 'broken' else 0.0
+        on = C.Flags(dsig=True, sigma_z_model=model, sigma_break=brk, **base)
+        off = C.Flags(dsig=False, sigma_z_model=model, **base)
+        assert want in C.varying(on), (
+            f'sigma_z_model={model!r} with dsig=True must sample {want}; '
+            f'varying = {sorted(C.varying(on))}')
+        assert other not in C.varying(on), (
+            f"sigma_z_model={model!r} declared {other}, the OTHER model's "
+            f'parameter. use_nuisance would name it and MontePython would not '
+            f'find it in the .param file. varying = {sorted(C.varying(on))}')
+        assert want not in C.varying(off), (
+            f'dsig=False must REMOVE {want}; varying = {sorted(C.varying(off))}')
+        assert other not in C.varying(off), (
+            f'dsig=False must remove {other} too; varying = {sorted(C.varying(off))}')
+        assert len(C.varying(off)) == len(C.varying(on)) - 1, (
+            f'sigma_z_model={model!r}: dsig toggles exactly one parameter, got '
+            f'{len(C.varying(on))} on / {len(C.varying(off))} off')
+        assert set(C.use_nuisance(on, 'UVLF_JWST_ST_Z21')) <= set(C.declared(on)), (
+            f'sigma_z_model={model!r}: use_nuisance names a parameter the '
+            f'.param file does not declare -- MontePython errors on this')
 
+def test_halpha_tag_records_which_backbone_it_is_pinned_to():
+    """A pinned halpha run inherits its sigma(z) form from the SOURCE, so two
+    runs pinned to different backbones are different runs -- and used to share
+    the tag `halpha_aha`, because the halpha branch of make_tag ignored
+    backbone_from entirely. Only run_guard's flags-vs-manifest check stood
+    between the accretion-form run and the broken-form chain already on disk.
+ 
+    growth_token reads the token off the source TAG, a pure string operation,
+    so make_tag stays a pure function of Flags -- fixed() would have to open
+    the source manifest, which make_tag must never do."""
+    base = dict(sector='halpha', lens_half=True, decrement=True, rdust=True,
+                b1=True, aha_prior=True, fix_backbone=True)
+    tags = {bb: C.make_tag(C.Flags(backbone_from=bb, **base)) for bb in
+            ('uvlf_nolensUV_dsigacc_dustz', 'uvlf_nolensUV_dsigB8_dustz',
+             'uvlf_nolensUV_dsigacc0.5_dustz', 'uvlf_nolensUV_dustz')}
+    assert len(set(tags.values())) == len(tags), (
+        f'two backbones share a halpha tag: {tags}')
+    assert tags['uvlf_nolensUV_dsigacc_dustz'] == 'halpha_dsigacc_aha', tags
+    assert tags['uvlf_nolensUV_dsigB8_dustz'] == 'halpha_dsigB8_aha', tags
+    assert tags['uvlf_nolensUV_dustz'] == 'halpha_aha', (
+        'a backbone with no growth parameter must leave the tag as it was', tags)
+    # the superseded chain is on disk under the pre-token name
+    assert C.LEGACY_TAGS.get('halpha_dsigB8_aha') == 'halpha_aha', (
+        'the broken-form halpha chain predates the token and must still resolve')
+    # make_tag must not touch the filesystem: growth_token is a string operation
+    import config as _C
+    _saved = _C.source_has_par
+    _C.source_has_par = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError('make_tag read the source manifest'))
+    try:
+        C.make_tag(C.Flags(backbone_from='uvlf_nolensUV_dsigacc_dustz', **base))
+    finally:
+        _C.source_has_par = _saved
+ 
+ 
+def test_use_nuisance_names_the_pinned_growth_parameter():
+    """use_nuisance took the growth parameter's NAME from this run's
+    sigma_z_model. On a pinned halpha run that field is the class default and
+    says nothing about the source, so a run pinned to a broken-form backbone
+    declared dsigma_MUV_dz in the .param and named sigma_acc -- leaving a
+    declared parameter claimed by no likelihood.
+ 
+    MontePython errors when use_nuisance names something the .param lacks, and
+    silently carries a declared parameter no likelihood claims. The first is
+    loud, the second is not, which is why this is asserted both ways."""
+    import config as _C
+    base = dict(sector='halpha', lens_half=True, decrement=True, rdust=True,
+                b1=True, aha_prior=True, fix_backbone=True)
+    saved = _C.source_has_par
+    try:
+        for model, bb in (('acc', 'uvlf_nolensUV_dsigacc_dustz'),
+                          ('broken', 'uvlf_nolensUV_dsigB8_dustz')):
+            want = C.sigma_z_name(model)
+            other = C.sigma_z_name(
+                [m for m in C.SIGMA_Z_MODELS if m != model][0])
+            _C.source_has_par = (lambda w: lambda tag, n: n == w)(want)
+            f = C.Flags(backbone_from=bb, **base)
+            dec, nu = set(C.declared(f)), set(C.use_nuisance(f, 'HaLF_JWST_Z21'))
+            assert want in dec, (model, 'the source parameter must be DECLARED')
+            assert want in nu, (
+                f'{model}: {want} is declared but use_nuisance names '
+                f'{sorted(nu & {want, other})} -- a declared parameter that no '
+                f'likelihood claims')
+            assert other not in dec and other not in nu, (
+                f'{model}: {other} leaked in from this run\'s sigma_z_model')
+            assert nu <= dec, (
+                f'{model}: use_nuisance names {sorted(nu - dec)}, which the '
+                '.param file does not declare -- MontePython errors on this')
+    finally:
+        _C.source_has_par = saved
 
 def test_halpha_backbone_is_fixed_by_default():
     f = C.Flags(sector='halpha')
@@ -1003,6 +1152,130 @@ def test_dkappa_prior_is_switchable_and_declared():
     m = re.search(r'HaLF_JWST_Z21\.dkappa_prior_sigma\s*=\s*([\d.]+)', d)
     assert m and abs(float(m.group(1)) - C.DKAPPA_PRIOR[1]) < 1e-12, (
         '.data width disagrees with config.DKAPPA_PRIOR')
+
+
+def _method_from_source(path, cls, name):
+    """Lift ONE method out of a class in a file and return it as a function.
+ 
+    The likelihood copies of sigma_MUV_of_z are METHODS, so _fn_from_source --
+    which scans module-level defs -- cannot reach them. This walks into the
+    ClassDef and execs the method as a plain function of (self, data, z); the
+    stubs below supply the two.
+    """
+    import ast as _ast
+    tree = _ast.parse(open(path).read())
+    for node in tree.body:
+        if isinstance(node, _ast.ClassDef) and node.name == cls:
+            for sub in node.body:
+                if isinstance(sub, _ast.FunctionDef) and sub.name == name:
+                    fn = _ast.copy_location(
+                        _ast.FunctionDef(name=name, args=sub.args, body=sub.body,
+                                         decorator_list=[], returns=None,
+                                         type_comment=None, type_params=[]), sub)
+                    mod = _ast.fix_missing_locations(_ast.Module([fn], []))
+                    ns = {'np': np}
+                    exec(compile(mod, path, 'exec'), ns)
+                    return ns[name]
+    raise AssertionError(f'{path}: no method {cls}.{name}')
+ 
+ 
+class _SigmaSelf:
+    """The attributes sigma_MUV_of_z reads off self, i.e. the .data switches."""
+ 
+    def __init__(self, model, growth_on, brk, z_freeze):
+        self.use_dsigma_MUV_dz = growth_on
+        self.sigma_z_model = model
+        self.sigma_acc_index = C.SIGMA_ACC_INDEX
+        self.acc_omegas = C.ACC_OMEGAS
+        self.z_piv_sigma = C.Z_PIV
+        self.sigma_break = brk
+        self.sigma_MUV_floor = C.SIGMA_MUV_FLOOR
+        self.z_sigma_freeze = z_freeze
+ 
+ 
+class _SigmaData:
+    """The MontePython parameter dict, with scale = 1 so current IS the value."""
+ 
+    def __init__(self, s, sa, ds):
+        self.mcmc_parameters = {
+            'sigma_MUV':     {'current': s,  'scale': 1.0},
+            'sigma_acc':     {'current': sa, 'scale': 1.0},
+            'dsigma_MUV_dz': {'current': ds, 'scale': 1.0}}
+ 
+ 
+def test_one_scatter_evolution():
+    """sigma_MUV(z) is written out in FIVE places: src/model.py and the four
+    modules that need a UV scatter -- the three UVLF likelihoods and
+    HaLF_JWST_Z21, which needs it because the Halpha luminosity function is
+    populated through the same scattered star-formation rate. (BalmerDec has no
+    scatter of this kind and carries no copy.) All five must agree at every z
+    under BOTH forms.
+ 
+    This is the test the accretion form made mandatory. The copies were already
+    out of step once: the freeze lived in model.py alone, so above z_uvlf_max
+    the likelihood and the forecast disagreed by construction, and nothing
+    recorded that they were meant to match.
+ 
+    z_freeze is a literal here, not C.z_uvlf_max(): this file must run on a
+    fresh clone with no manifest. What is tested is that the five copies agree
+    GIVEN a freeze -- the failure mode -- not that the number is the right one,
+    which notebook 01 owns.
+    """
+    root = _lik_root()
+    if not os.path.isdir(root):
+        return
+    mods = ('UVLF_HST_ST_Z21', 'UVLF_HST_zle8_ST_Z21',
+            'UVLF_JWST_ST_Z21', 'HaLF_JWST_Z21')
+    got = sorted(n for n in os.listdir(root)
+                 if os.path.isdir(os.path.join(root, n))
+                 and 'def sigma_MUV_of_z' in open(
+                     os.path.join(root, n, '__init__.py')).read())
+    assert got == sorted(mods), (
+        f'the set of modules carrying a sigma_MUV_of_z copy has changed: {got}.'
+        ' A new copy must be added here, or this test pins four out of five.')
+ 
+    zs = [4.0, 5.0, 6.3, 8.0, 9.0, 10.5, 12.5, 14.0, 20.0]
+    s, sa, ds, ZF = 0.761, 0.220, 0.221, 12.5
+    for m in mods:
+        f = _method_from_source(os.path.join(root, m, '__init__.py'),
+                                m, 'sigma_MUV_of_z')
+        for model, brk in (('acc', 0.0), ('broken', 8.0), ('broken', 0.0)):
+            me, da = _SigmaSelf(model, True, brk, ZF), _SigmaData(s, sa, ds)
+            for z in zs:
+                a = float(f(me, da, z))
+                b = float(mz.sigma_MUV_of_z(z, s, dsigma_MUV_dz=ds,
+                                            sigma_break=brk, model=model,
+                                            sigma_acc=sa,
+                                            index=C.SIGMA_ACC_INDEX,
+                                            z_freeze=ZF))
+                assert abs(a - b) < 1e-12, (
+                    f'{m} disagrees with src/model.py at z = {z} under '
+                    f'model={model!r}, sigma_break={brk}: {a} vs {b}')
+        # With the growth parameter off the answer must not depend on which
+        # model is NAMED: a run without it is the same run whichever string the
+        # .data happens to carry.
+        off = [float(f(_SigmaSelf(mo, False, 0.0, ZF), _SigmaData(s, sa, ds), z))
+               for mo in C.SIGMA_Z_MODELS for z in zs]
+        assert max(off) == min(off) == s, (
+            f'{m}: with use_dsigma_MUV_dz = False, sigma(z) must be the '
+            f'constant sigma_MUV = {s} under every model, got '
+            f'[{min(off)}, {max(off)}]')
+ 
+    # the freeze is real, and the accretion form REFUSES to run without one
+    for z in (14.0, 20.0, 35.0):
+        assert (mz.sigma_MUV_of_z(z, s, model='acc', sigma_acc=sa, z_freeze=ZF)
+                == mz.sigma_MUV_of_z(ZF, s, model='acc', sigma_acc=sa,
+                                     z_freeze=ZF)), (
+            f'sigma(z) is not frozen above z_freeze at z = {z}')
+    try:
+        mz.sigma_MUV_of_z(20., s, model='acc', sigma_acc=sa)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError(
+            "model='acc' without z_freeze must assert: oLIMpus evaluates "
+            'sigma(z) on the zeus21 grid to z ~ 35, which is exactly the '
+            'unbounded extrapolation this form exists to remove')
 
 
 if __name__ == '__main__':

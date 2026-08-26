@@ -251,6 +251,23 @@ EDGE_FRAC_REPORT = 0.05
 EDGE_FRAC_QUOTE = 0.02
 
 
+# The sigma_MUV(z) model and its index live HERE, above Flags, because Flags
+# uses SIGMA_ACC_INDEX as a field default. The rest of the sigma(z) block --
+# the prior, the parameter map and the freeze redshift -- sits with the other
+# parameter dictionaries further down.
+#
+#   sigma^2(z) = sigma_MUV^2 + sigma_acc^2 [g(z)/g(Z_PIV)]^(2 eta_sigma),
+#   g(z) = (1 + z) H(z), the specific halo accretion rate of Eq. (2).
+#
+# eta_sigma is a CONSTANT, not a sampled parameter: it shapes a curve, and with
+# 28 UV LF bins above z = 9 against a parameter degenerate with
+# dlog10eps*/dz it would come back unconstrained. What is assumed is index = 1
+# in the accretion rate -- not merely "accretion matters" -- and changing this
+# number changes the run tag, so a variant cannot be confused with the fiducial.
+SIGMA_ACC_INDEX = 1.0
+SIGMA_Z_MODELS = ('acc', 'broken')
+
+
 # ============================================================================
 # 4. Flags, tag grammar, experiment sets
 # ============================================================================
@@ -267,9 +284,21 @@ class Flags:
     sector: str = 'joint'      # 'uvlf' | 'halpha' | 'joint'
     lens_uvlf: bool = True
     lens_half: bool = True
-    dsig: bool = False         # dsigma_MUV/dz free
+    dsig: bool = False         # the sigma_MUV(z) growth parameter is free
+    sigma_z_model: str = 'acc'     # 'acc' | 'broken' -- see SIGMA_ACC_INDEX
+    #   'acc'    sigma^2 = sigma_MUV^2 + sigma_acc^2 [g(z)/g(Z_PIV)]^(2 eta),
+    #            g = (1+z)H(z). No break, no new redshift scale, frozen above
+    #            z_uvlf_max(). THE FIDUCIAL.
+    #   'broken' the legacy sigma + dsig max(0, z - sigma_break) form. Retained
+    #            so chains written before 2026-08-26 stay loadable and
+    #            comparable; a run under one is NOT comparable with a run under
+    #            the other, which is why the tag records the model.
+    sigma_acc_index: float = SIGMA_ACC_INDEX   # eta_sigma, 'acc' only
     mcz: bool = False          # dlog10Mc_dz free: an evolving UV LF knee
-    sigma_break: float = 0.0   # z above which sigma_MUV starts to evolve
+    sigma_break: float = 0.0   # 'broken' ONLY: z above which sigma starts to
+    #   evolve. Inert under the fiducial 'acc' model, and normalised to 0 by
+    #   __post_init__ whenever the growth parameter is not sampled, so it
+    #   cannot reach the tag or run_guard from a run that does not use it.
     #   0.0  -> the legacy LINEAR form, sigma(z) = sigma + dsig (z - Z_PIV),
     #           which acts at every redshift and is therefore constrained by the
     #           HST block: r = -0.97 with dlog10eps*/dz, and the fit is dragged
@@ -279,9 +308,12 @@ class Flags:
     #           cannot set the slope; the high-z data determine it by
     #           themselves. Degeneracy drops to r = 0.93, and more importantly
     #           the constraint becomes structural rather than statistical.
-    #   The break is placed at 8 because that scale already exists in the
+    #   The break was placed at 8 because that scale already exists in the
     #   analysis -- the SFE pivot, the end of the HST compilation, and the end of
-    #   the beta tabulation -- rather than being chosen to fit the residual.
+    #   the beta tabulation. That is also why it was REPLACED: a parameter free
+    #   to move at exactly the redshift where the dust treatment changes is not
+    #   identifiable against it, and z_sigma = 8 and 9 are the same model
+    #   because nothing lies between. See SIGACC_PAR.
     aha_prior: bool = False    # external anchor on <A_Halpha> (see A_HA_PRIOR)
     #   The Halpha sector cannot separate dust from the calibration on its own,
     #   so this is the switch that decides whether an EXTERNAL constraint is
@@ -310,6 +342,16 @@ class Flags:
     b1: bool = True            # beta1: redshift trend of the intrinsic decrement
     jwst_uvlf: bool = True     # include the JWST-era UVLF
     hst_uvlf: bool = True      # include the HST-era compilation
+    hst_zle8: bool = False     # cut the HST compilation at z < 8.5 even with
+    #   no JWST block. Inert (and normalised away) when jwst_uvlf is on, where
+    #   the z <= 8 module is used anyway so the two blocks do not overlap.
+    #   Exists because `hstonly` is NOT a z <= 8 test: the HST compilation has
+    #   61 points, 51 of them at z <= 8.5, so ten bins at z = 9 and 10 carry
+    #   high-z leverage of their own. Under the accretion form sigma_acc acts
+    #   at EVERY redshift -- it raises sigma by 28 per cent across 4 < z < 8 --
+    #   so whether that rise is measured in the low-z data or imposed through
+    #   the assumed g(z) by whatever sits above z = 9 is a question only a
+    #   genuine z <= 8 fit answers.
     #   The two together isolate an HST-vs-JWST tension in dlog10epsstardz: the
     #   HST data at z = 4-8 pin a steep negative slope which, extrapolated,
     #   under-predicts Donnan at z = 11-12.5 by a factor 7-14, while
@@ -327,12 +369,30 @@ class Flags:
         # the manifest, so without this it would refuse to load a chain that is
         # in fact exactly the one requested.
         force = {}
-        if not self.dsig:              # the break describes a parameter that is
-            force['sigma_break'] = 0.0  # not being sampled
         if self.sector == 'uvlf':               # no Halpha data in this run
             force.update(aha_prior=False, dkappa_prior=False,
                          lens_half=True, rdust=True, b1=True, decrement=True,
                          fix_backbone=True, backbone_from='uvlf')
+        if self.jwst_uvlf:
+            force['hst_zle8'] = False   # the zle8 module is used regardless
+        if not self.jwst_uvlf:
+            # The lensed UV LF rows (Bouwens+22 HFF, GLIMPSE) live ONLY in the
+            # JWST-era file, so without it lens_uvlf selects nothing: an
+            # hstonly run is byte-identical either way and must not carry the
+            # flag twice. Notebook 03 printed a NOTE claiming the tag already
+            # omitted the token; it did not, and uvlf_hstonly_nolensUV_* and
+            # uvlf_hstonly_* were two names for one run.
+            #
+            # Normalised to FALSE, not True, so the token is always PRESENT.
+            # That is not a naming preference: with lens_uvlf forced True a
+            # current Flags(sector='uvlf', jwst_uvlf=False) produces the bare
+            # tag `uvlf_hstonly`, which LEGACY_TAGS maps to the pre-grammar
+            # chain UVLF_astro_z21_hst_v2 -- a run under a different
+            # parametrisation, with no manifest, which run_guard would LOAD
+            # after printing 'Flags NOT verified'. Forcing False makes that tag
+            # unreachable from any Flags object, so the alias can only ever be
+            # requested by hand.
+            force['lens_uvlf'] = False
         if self.sector == 'halpha':               # no UVLF data in this run
             force.update(lens_uvlf=True, jwst_uvlf=True, hst_uvlf=True,
                          dustz=False, sigma_break=0.0)
@@ -343,6 +403,48 @@ class Flags:
         for k, v in force.items():
             if getattr(self, k) != v:
                 object.__setattr__(self, k, v)    # frozen dataclass
+        # The sigma(z) fields describe a parameter that may not be sampled at
+        # all, and must then not reach the tag or run_guard. Normalised AFTER
+        # the sector blocks, against the EFFECTIVE dsig: the halpha block turns
+        # dsig off, so doing this first left a stale sigma_acc_index on a
+        # pinned run and made two identical configurations compare unequal.
+        # sigma_z_model is included because a pinned run takes its form from
+        # the SOURCE -- the field is then the class default and means nothing.
+        if not self.dsig:
+            for k, v in (('sigma_break', 0.0),
+                         ('sigma_acc_index', SIGMA_ACC_INDEX),
+                         ('sigma_z_model', 'acc')):
+                if getattr(self, k) != v:
+                    object.__setattr__(self, k, v)
+
+
+def growth_token(f: Flags) -> list:
+    """The tag token naming the sigma(z) growth parameter, or [].
+
+    A run that PINS the backbone inherits the growth parameter from its source,
+    so the token is read off the source's TAG -- a pure string operation, which
+    is what keeps make_tag a pure function of Flags (fixed() would have to read
+    the source manifest). A run that samples it names its own model.
+
+    Without this the halpha tag did not record which backbone it was pinned to:
+    a run pinned to the broken form and a run pinned to the accretion form both
+    wrote to `halpha_aha`, and only run_guard's flags-vs-manifest check stood
+    between them.
+    """
+    if f.sector == 'halpha' and f.fix_backbone:
+        return [p for p in f.backbone_from.split('_') if p.startswith('dsig')]
+    if not f.dsig:
+        return []
+    # The tag records the FORM, not just that the growth is on: the parameter
+    # means a different thing under each and the two are not comparable.
+    # 'dsigB8' and 'dsig' are unchanged so every chain already on disk keeps
+    # its tag.
+    if f.sigma_z_model == 'acc':
+        return ['dsigacc' + ('' if f.sigma_acc_index == 1.0
+                             else f'{f.sigma_acc_index:g}')]
+    if f.sigma_break > 0:
+        return [f'dsigB{f.sigma_break:g}']
+    return ['dsig']
 
 
 def make_tag(f: Flags) -> str:
@@ -350,14 +452,14 @@ def make_tag(f: Flags) -> str:
     they share every flag. Defaults are suppressed so the common case stays
     short; anything non-default appears explicitly."""
     parts = [f.sector]
+    if f.sector == 'halpha':
+        parts += growth_token(f)          # which backbone it is pinned to
     if f.sector in ('uvlf', 'joint'):
         parts += ['hstonly'] if not f.jwst_uvlf else []
+        parts += ['zle8'] if f.hst_zle8 else []
         parts += ['nohst'] if not f.hst_uvlf else []
         parts += [] if f.lens_uvlf else ['nolensUV']
-        # the tag must record the FORM, not just that dsig is on: the parameter
-        # means a different thing under each, and the two are not comparable
-        parts += ([f'dsigB{f.sigma_break:g}'] if (f.dsig and f.sigma_break > 0)
-                  else ['dsig'] if f.dsig else [])
+        parts += growth_token(f)
         parts += ['mcz'] if f.mcz else []
         parts += ['dustz'] if f.dustz else []
     if f.sector in ('halpha', 'joint'):
@@ -398,8 +500,10 @@ def experiments(f: Flags) -> list:
     if f.sector in ('uvlf', 'joint'):
         if f.hst_uvlf:
             # the zle8 module cuts at z < 8.5 so the two blocks do not overlap;
-            # with no JWST block the full-z HST module is used instead
-            exp += ['UVLF_HST_zle8_ST_Z21'] if f.jwst_uvlf else ['UVLF_HST_ST_Z21']
+            # with no JWST block the full-z HST module is used instead, UNLESS
+            # hst_zle8 asks for the cut explicitly (a genuine z <= 8 fit)
+            exp += (['UVLF_HST_zle8_ST_Z21'] if (f.jwst_uvlf or f.hst_zle8)
+                    else ['UVLF_HST_ST_Z21'])
         if f.jwst_uvlf:
             exp += ['UVLF_JWST_ST_Z21']
         assert exp, 'no UVLF data selected: set hst_uvlf or jwst_uvlf'
@@ -441,7 +545,89 @@ BACKBONE_PARS = {
 # the shift Donnan's fits imply; the box is generous either side of that.
 MCZ_PAR = {'dlog10Mc_dz': (0.0, -0.4, 0.4, 0.03, 1)}
 
+# ---------------------------------------------------------------------------
+# sigma_MUV(z): the accretion-rate form, and the legacy broken-linear one
+# ---------------------------------------------------------------------------
+# sigma^2(z) = sigma_MUV^2 + sigma_acc^2 [g(z)/g(Z_PIV)]^(2 eta_sigma),
+#   g(z) = (1 + z) H(z)                the specific halo accretion rate, dz/dt
+#   eta_sigma = SIGMA_ACC_INDEX        a CONSTANT, not a sampled parameter
+#
+# WHY THE ACCRETION RATE. Eq. (2) of the model makes the accretion rate
+# 0.79 Mh (1+z) H(z), so g(z) is already in the backbone: the form asserts that
+# the excess dispersion tracks the rate at which halos grow, and it introduces
+# no new redshift scale. Over 4 < z < 20 g(z) equals [(1+z)/(1+Z_PIV)]^2.5 to
+# 0.4 per cent, so the physical content is the INDEX, not the Hubble rate --
+# which is why the index is a named constant that can be changed rather than
+# something buried in the algebra.
+#
+# WHY IT IS NOT SAMPLED. eta_sigma shapes a curve, and with 28 UV LF bins above
+# z = 9 against a parameter degenerate with dlog10eps*/dz it would come back
+# unconstrained. Fixing it and reporting variants is the honest version: what
+# is assumed is index = 1 in the accretion rate, not "accretion matters".
+# SIGMA_ACC_INDEX and SIGMA_Z_MODELS are defined ABOVE, before Flags, which
+# needs them for its field defaults.
+#
+# sigma_acc is the EXCESS dispersion at z = Z_PIV, added in quadrature, so
+# sigma(Z_PIV)^2 = sigma_MUV^2 + sigma_acc^2 exactly. Under this model
+# sigma_MUV is the FLOOR, not "the scatter below z = 8" as it was under the
+# broken form -- the same name, a different meaning, and old chains must be
+# read with their own manifest's model.
+#
+# PRIOR RANGE. Upper edge 3.0 mag: sigma(Z_PIV) would then be 3.1 mag, i.e. a
+# 1.24 dex spread in SFR at fixed halo mass, which is already past the point
+# where the log-normal convolution describes a population rather than a tail.
+# Lower edge 0: sigma_acc enters SQUARED, so negative values are meaningless
+# rather than merely unphysical, and 0 recovers the constant-scatter model
+# exactly -- the null is nested and testable.
+SIGACC_PAR = {'sigma_acc': (0.30, 0.0, 3.0, 0.05, 1)}
+
+# LEGACY. The broken-linear form, retained so the eight chains already on disk
+# stay loadable and comparable. Not the fiducial.
 DSIG_PAR = {'dsigma_MUV_dz': (0.0, -0.3, 0.6, 0.05, 1)}
+
+
+def sigma_z_par(f) -> dict:
+    """The sampled parameter for the sigma(z) model this configuration uses.
+
+    ONE place that maps model -> parameter, so varying(), use_nuisance() and
+    source_pars() cannot disagree about which name the .param file declares."""
+    assert f.sigma_z_model in SIGMA_Z_MODELS, f.sigma_z_model
+    return dict(SIGACC_PAR) if f.sigma_z_model == 'acc' else dict(DSIG_PAR)
+
+
+def sigma_z_name(model: str) -> str:
+    assert model in SIGMA_Z_MODELS, model
+    return 'sigma_acc' if model == 'acc' else 'dsigma_MUV_dz'
+
+
+# Radiation density of the fiducial CLASS run. Needed because the accretion
+# ratio uses the SAME E(z) as Eq. (2), radiation included; h cancels in the
+# ratio but the Omegas do not.
+#
+# NOT currently checked against CLASS. test_conventions.py runs without classy
+# by design, so the check belongs in assert_cosmology(), which every notebook
+# that builds a CLASS object already calls. Until it is added this is a
+# transcribed constant like RHO_CRIT, and should be read as one. Its effect is
+# small -- dropping radiation entirely changes g(12.5)/g(5) by ~0.1 per cent --
+# but "small" is an argument for writing the assertion, not for omitting it.
+OMEGA_R_FID = 9.1e-5
+ACC_OMEGAS = (COSMO_DERIVED['Omega_m'], OMEGA_R_FID,
+              1. - COSMO_DERIVED['Omega_m'] - OMEGA_R_FID)
+
+
+def z_uvlf_max():
+    """Last z_eff of the UV LF, from notebook 01's manifest.
+
+    sigma_MUV(z) is FROZEN above this, which makes it the FIFTH held-at-edge
+    dependence alongside the dust, the ratios, the decrement and the ratio
+    polynomials' SFR range. It was the only trend not frozen, and the only one
+    whose extrapolation diverges: the broken-linear form reaches sigma = 6.8 mag
+    at z = 35, the top of the zeus21 grid, which is a x2.6e8 log-normal boost on
+    <SFR>. That is not a modelling choice, it is an unbounded extrapolation.
+    """
+    return data_fact('z_uvlf_max')
+
+
 HA_PARS = {
     'dkappa': (0.015, -1.5, 1.5, 0.1, 1),
     'p_Ha':   (1.15, 0.3, 2.0, 0.15, 1),
@@ -528,9 +714,17 @@ def use_nuisance(f: Flags, name: str) -> list:
     """use_nuisance for one module under one configuration -- switchable
     parameters appear only when their flag is on."""
     nu = list(LIK_NUISANCE[name])
-    if (f.dsig or 'dsigma_MUV_dz' in fixed(f)) and (
-            name.startswith('UVLF') or name == 'HaLF_JWST_Z21'):
-        nu.append('dsigma_MUV_dz')
+    # WHICH growth parameter, if any. A run that PINS one inherits it from its
+    # source and must name THAT one -- not whichever this run's sigma_z_model
+    # would declare, which on a pinned halpha run is the class default and says
+    # nothing about the source. Naming the wrong one left dsigma_MUV_dz
+    # DECLARED in the .param and claimed by no likelihood.
+    _fx = fixed(f)
+    _pin = [sigma_z_name(m) for m in SIGMA_Z_MODELS if sigma_z_name(m) in _fx]
+    assert len(_pin) <= 1, f'two growth parameters pinned at once: {_pin}'
+    _sg = _pin[0] if _pin else (sigma_z_name(f.sigma_z_model) if f.dsig else None)
+    if _sg and (name.startswith('UVLF') or name == 'HaLF_JWST_Z21'):
+        nu.append(_sg)
     if (f.mcz or 'dlog10Mc_dz' in fixed(f)) and (
             name.startswith('UVLF') or name == 'HaLF_JWST_Z21'):
         nu.append('dlog10Mc_dz')
@@ -563,7 +757,7 @@ def varying(f: Flags) -> dict:
     p = {} if backbone_is_fixed(f) else dict(BACKBONE_PARS)
     if not backbone_is_fixed(f):
         if f.dsig:
-            p.update(DSIG_PAR)
+            p.update(sigma_z_par(f))
         if f.mcz:
             p.update(MCZ_PAR)
     if f.sector in ('halpha', 'joint'):
@@ -577,11 +771,18 @@ def varying(f: Flags) -> dict:
 def source_flag(tag: str, name: str, default=0.0):
     """A flag value from the run named by backbone_from, read from its manifest.
 
-    Needed because a PINNED dsigma_MUV_dz is meaningless without the FORM it was
-    fitted under: the same number gives sigma(z) = s + ds (z - 5) under the
-    linear form and s + ds max(0, z - 8) under the one-sided one -- 37 per cent
-    apart in sigma at z = 6.3. Inheriting the parameter without the form would
-    apply it wrongly, and silently.
+    Needed because a PINNED growth parameter is meaningless without the FORM it
+    was fitted under. Two things must be inherited, and both are read through
+    here: `sigma_z_model` ('acc' or 'broken' -- applying a pinned sigma_acc
+    through the broken formula is a different model, not a small error) and
+    `sigma_break` (the same dsigma_MUV_dz gives sigma = s + ds (z - 5) under the
+    linear form and s + ds max(0, z - 8) under the one-sided one, 37 per cent
+    apart in sigma at z = 6.3).
+
+    Manifests written before 2026-08-26 carry no `sigma_z_model` key, so
+    callers pass 'broken' -- or the name they derived from fixed() -- as the
+    default, and an old chain is read under the form it was actually fitted
+    with rather than under the new one.
     """
     resolved = resolve_tag(tag)
     mf = f'{CHAIN_DIR}/{resolved}/manifest.json'
@@ -608,17 +809,24 @@ def fixed(f: Flags) -> dict:
     not sampled, yet the likelihood reads them, so use_nuisance must still name
     them and launch.write_inputs must give them a value.
 
-    If backbone_from names a run that ALSO fitted dsigma_MUV_dz or
+    If backbone_from names a run that ALSO fitted a sigma(z) growth parameter
+    (sigma_acc or dsigma_MUV_dz, whichever its model declared) or
     dlog10Mc_dz, those are pinned too. Otherwise they would be silently
     dropped: sigma_MUV would freeze at the source run's pivot value and its
     fitted evolution be thrown away, which is a different model from the one
-    being inherited.
+    being inherited. use_nuisance() reads the pinned NAME back out of here for
+    the same reason.
     """
     if not backbone_is_fixed(f):
         return {}
     pars = dict(BACKBONE_PARS)
-    if source_has_par(f.backbone_from, 'dsigma_MUV_dz'):
-        pars.update(DSIG_PAR)
+    # Pin whichever growth parameter the SOURCE run sampled, not whichever
+    # this run's model would use: a fixed-backbone Halpha fit inherits the
+    # source's sigma(z) FORM as well as its numbers, and mixing the two would
+    # apply an accretion amplitude through the broken formula.
+    for _m in SIGMA_Z_MODELS:
+        if source_has_par(f.backbone_from, sigma_z_name(_m)):
+            pars.update(SIGACC_PAR if _m == 'acc' else DSIG_PAR)
     if source_has_par(f.backbone_from, 'dlog10Mc_dz'):
         pars.update(MCZ_PAR)
     return pars
@@ -637,15 +845,22 @@ def declared(f: Flags) -> dict:
 # MANIFEST, which meant deleting the chains silently changed the ratio sector's
 # SFR scale -- a configuration choice must not depend on a run existing.
 BASELINE_UVLF = Flags(sector='uvlf', hst_uvlf=True, jwst_uvlf=True,
-                      lens_uvlf=False, mcz=False, dsig=True, sigma_break=8.0,
-                      dustz=True)
+                      lens_uvlf=False, mcz=False, dsig=True,
+                      sigma_z_model='acc', dustz=True)
 BASELINE_HALPHA = Flags(sector='halpha', lens_half=True, decrement=True,
                         rdust=True, b1=True, aha_prior=True, fix_backbone=True,
                         backbone_from=make_tag(BASELINE_UVLF))
 BASELINE_JOINT = Flags(sector='joint', hst_uvlf=True, jwst_uvlf=True,
                        lens_uvlf=False, lens_half=True, mcz=False, dsig=True,
-                       sigma_break=8.0, dustz=True, decrement=True,
+                       sigma_z_model='acc', dustz=True, decrement=True,
                        rdust=True, b1=True, aha_prior=True, dkappa_prior=False)
+# The superseded broken-linear baseline, kept so the eight chains written
+# before 2026-08-26 resolve to their own tags and stay comparable.
+LEGACY_JOINT_BROKEN = Flags(sector='joint', hst_uvlf=True, jwst_uvlf=True,
+                            lens_uvlf=False, lens_half=True, mcz=False,
+                            dsig=True, sigma_z_model='broken', sigma_break=8.0,
+                            dustz=True, decrement=True, rdust=True, b1=True,
+                            aha_prior=True, dkappa_prior=False)
 
 # ============================================================================
 # 5. Draws-file header grammar (one format for every decoupled sector)
@@ -800,9 +1015,11 @@ def data_fact(key: str):
     """A number notebook 01 measured from the data and recorded in its manifest.
 
     Used for constants that must equal a property of the data rather than a
-    choice -- currently only `z_dec_max`, the last redshift the Balmer-decrement
-    sample reaches, which is where beta1's redshift trend must be frozen when
-    the forecast evaluates the model beyond the fitted range.
+    choice. Three are recorded, each the last redshift of one dataset and each
+    the freeze point of one trend:
+        z_dec_max   Balmer-decrement sample   -> beta1
+        z_half_max  Halpha luminosity function -> r_dust
+        z_uvlf_max  ultraviolet luminosity function -> sigma_MUV(z)
 
     Deliberately a FUNCTION, not a module constant: config is imported by the
     convention tests, which must run on a clone where notebook 01 has not been
@@ -846,6 +1063,11 @@ LEGACY_TAGS = {
     'joint_nolensUV_nolensHa_noa2_nob1':     'JOINT_astro_v2_nolens_noa2_nob1',
     'uvlf':                                  'UVLF_astro_z21_hstjwst_v2',
     'uvlf_hstonly':                          'UVLF_astro_z21_hst_v2',
+    # The halpha tag now records WHICH backbone it is pinned to (growth_token).
+    # The chain on disk was fitted against the broken-form backbone and was
+    # written before the token existed. Harmless if the folder is renamed:
+    # resolve_tag then finds the tag itself.
+    'halpha_dsigB8_aha':                     'halpha_aha',
 }
 
 

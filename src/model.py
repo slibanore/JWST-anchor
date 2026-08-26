@@ -40,6 +40,7 @@ from config import (ALPHA_ACCRETION, KAPPA_UV, MAG_ZP, KAPPA_HA_LOG,
                     LOGSFR_PIV_RATIO as SFR_PIV_ZSFR,
                     R3R2_ZRANGE, R3R2_SFRRANGE, CLASS_ARGS, SIGMA_MUV_FLOOR,
                     LOGSFR_PIV_DUST, LAM, att_ratio,
+                    SIGMA_ACC_INDEX, ACC_OMEGAS,
                     COSMO as Z21_COSMO_DEFAULTS)
 
 # Backwards-compatible aliases (old code imported these names from this module).
@@ -275,7 +276,8 @@ def map_gallumi_row_to_z21(row, muUV_ref=None, tab8=None, Mh_ref=1e11):
 
 # ---------------- Halpha sector: dust, LF conversion, decrement ----------------
 def sigma_MUV_of_z(z, sigma_MUV, dsigma_MUV_dz=0., sigma_break=0.,
-                   floor=SIGMA_MUV_FLOOR):
+                   floor=SIGMA_MUV_FLOOR, *, model='broken', sigma_acc=0.,
+                   index=SIGMA_ACC_INDEX, z_freeze=None):
     """sigma_MUV(z), matching the likelihood exactly.
 
     sigma_break = 0 -> linear about Z_PIV (acts at all z, so the low-z data
@@ -294,8 +296,33 @@ def sigma_MUV_of_z(z, sigma_MUV, dsigma_MUV_dz=0., sigma_break=0.,
     now calls this function.
     """
     z = np.asarray(z, dtype=float)
-    dz = np.maximum(0., z - sigma_break) if sigma_break > 0 else (z - Z_PIV)
+    zf = z if z_freeze is None else np.minimum(z, z_freeze)
+    if model == 'acc':
+        assert z_freeze is not None, (
+            "model='acc' requires z_freeze: the accretion form grows without "
+            "bound and oLIMpus evaluates it on the zeus21 grid to z ~ 35. Pass "
+            'C.z_uvlf_max(). There is deliberately no default -- a silent None '
+            'here is the unbounded extrapolation this form exists to remove.')
+        g = acc_ratio(zf)
+        return np.maximum(floor, np.sqrt(sigma_MUV**2
+                                         + sigma_acc**2 * g**(2. * index)))
+    assert model == 'broken', f'unknown sigma(z) model {model!r}'
+    dz = np.maximum(0., zf - sigma_break) if sigma_break > 0 else (zf - Z_PIV)
     return np.maximum(floor, sigma_MUV + dsigma_MUV_dz * dz)
+
+
+def acc_ratio(z, z_ref=Z_PIV, omegas=ACC_OMEGAS):
+    """g(z)/g(z_ref) with g = (1 + z) H(z), the specific halo accretion rate.
+
+    The SAME E(z) as Hub_kms_z21, radiation included, so the scatter model and
+    Eq. (2) cannot drift apart; h cancels in the ratio. Over 4 < z < 20 this
+    equals [(1+z)/(1+z_ref)]^2.5 to 0.4 per cent -- stated because it means the
+    Hubble rate is doing no work over the fitted range and the physical content
+    of the form is the INDEX."""
+    Om, Or, OL = omegas
+    E = lambda x: np.sqrt(Om * (1. + x)**3 + Or * (1. + x)**4 + OL)
+    return ((1. + np.asarray(z, dtype=float)) * E(np.asarray(z, dtype=float))
+            / ((1. + z_ref) * E(z_ref)))
 
 
 def A_Ha(z, logsfr, A1, q, r, freeze_z=None):

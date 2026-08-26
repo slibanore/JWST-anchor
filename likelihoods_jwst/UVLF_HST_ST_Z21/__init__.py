@@ -202,36 +202,39 @@ class UVLF_HST_ST_Z21(Likelihood):
 
     # ---- sigma_MUV(z): inert unless use_dsigma_MUV_dz = True ----
     def sigma_MUV_of_z(self, data, z):
-        """sigma_MUV(z), floored at sigma_MUV_floor.
+        """sigma_MUV(z), floored, frozen above z_sigma_freeze.
 
-        Two forms, selected by sigma_break:
+        'acc'    sigma^2 = sigma_MUV^2 + sigma_acc^2 [g(z)/g(z_piv)]^(2 eta),
+                 g = (1+z)H(z). No break; the fiducial since 2026-08-26.
+        'broken' the legacy sigma + ds max(0, z - sigma_break) form, kept so
+                 chains written before then remain reproducible.
 
-          sigma_break = 0   LINEAR about z_piv_sigma:
-              sigma + dsigma_MUV_dz * (z - z_piv_sigma)
-            This acts at EVERY redshift, so the HST block constrains the slope
-            directly and the fit is pulled to dsigma < 0.
-
-          sigma_break > 0   ONE-SIDED:
-              sigma + dsigma_MUV_dz * max(0, z - sigma_break)
-            Below the break the parameter has no effect at all, so the low-z
-            data fix sigma alone and the slope is determined by the high-z data
-            by themselves. This is a structural decoupling, not merely a weaker
-            correlation.
-
-        With use_dsigma_MUV_dz = False the parameter is absent from the .param
-        file and this returns the constant value, i.e. bit-identical to the
-        certified v1 likelihood.
+        use_dsigma_MUV_dz is now generic: it means "the growth parameter is
+        sampled", whichever of the two it is.
         """
         s = (data.mcmc_parameters['sigma_MUV']['current']
-                * data.mcmc_parameters['sigma_MUV']['scale'])
+             * data.mcmc_parameters['sigma_MUV']['scale'])
         if not self.use_dsigma_MUV_dz:
             return s
+        zf = min(z, self.z_sigma_freeze)
+        if self.sigma_z_model == 'acc':
+            sa = (data.mcmc_parameters['sigma_acc']['current']
+                  * data.mcmc_parameters['sigma_acc']['scale'])
+            Om, Or, OL = self.acc_omegas
+            E = lambda x: np.sqrt(Om * (1. + x)**3 + Or * (1. + x)**4 + OL)
+            g = ((1. + zf) * E(zf)
+                 / ((1. + self.z_piv_sigma) * E(self.z_piv_sigma)))
+            return max(self.sigma_MUV_floor,
+                       float(np.sqrt(s**2 + sa**2
+                                     * g**(2. * self.sigma_acc_index))))
+        assert self.sigma_z_model == 'broken', self.sigma_z_model
         ds = (data.mcmc_parameters['dsigma_MUV_dz']['current']
-                * data.mcmc_parameters['dsigma_MUV_dz']['scale'])
-        dz = (max(0., z - self.sigma_break) if self.sigma_break > 0
-              else z - self.z_piv_sigma)
+              * data.mcmc_parameters['dsigma_MUV_dz']['scale'])
+        dz = (max(0., zf - self.sigma_break) if self.sigma_break > 0
+              else zf - self.z_piv_sigma)
         return max(self.sigma_MUV_floor, s + ds * dz)
 
+    
     def first_integrand(self, MUV, width, MUV_av, sigma_MUV):
         return 0.5 * (
             erf((MUV_av - MUV + width / 2.0) / (sigma_MUV * np.sqrt(2)))

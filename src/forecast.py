@@ -63,6 +63,9 @@ def z_dec_max():
     """Last redshift the Balmer-decrement sample reaches."""
     return C.data_fact('z_dec_max')
 
+def z_uvlf_max():
+    """Last redshift the ultraviolet luminosity function reaches (z_eff)."""
+    return C.z_uvlf_max()
 
 def A_Ha(th, logsfr, z, freeze_z='data'):
     """Attenuation in magnitudes, floored at zero, frozen in z above the data.
@@ -90,12 +93,23 @@ def sigma_MUV_of(th, z):
     missing key here would silently reinstate the flat-sigma behaviour, which is
     the bug this function exists to remove.
     """
+    assert 'sigma_z_model' in th, (
+        "th must carry 'sigma_z_model' ('acc' or 'broken'). It is a property of "
+        'the RUN, recorded in its manifest, and defaulting it would silently '
+        'evaluate one model with the other one\'s parameter.')
+    if th['sigma_z_model'] == 'acc':
+        assert 'sigma_acc' in th, "th must carry 'sigma_acc' under model 'acc'"
+        return mz.sigma_MUV_of_z(z, th['sigma_MUV'], model='acc',
+                                 sigma_acc=th['sigma_acc'],
+                                 index=th.get('sigma_acc_index',
+                                              C.SIGMA_ACC_INDEX),
+                                 z_freeze=C.z_uvlf_max())
     assert 'dsigma_MUV_dz' in th and 'sigma_break' in th, (
         "th must carry 'dsigma_MUV_dz' and 'sigma_break' (0.0 and 0.0 for a run "
         "that did not sample the slope). Defaulting them would silently restore "
         "a redshift-independent scatter.")
     return mz.sigma_MUV_of_z(z, th['sigma_MUV'], th['dsigma_MUV_dz'],
-                             th['sigma_break'])
+                             th['sigma_break'], z_freeze=C.z_uvlf_max())
 
 
 def _p_eff(th, line, rr, logsfr, x_dust):

@@ -345,6 +345,62 @@ def load_runs(tags, labels=None, colors=None):
     return runs
 
 
+SIGMA_KEYS = ('sigma_z_model', 'sigma_acc', 'sigma_acc_index',
+              'dsigma_MUV_dz', 'sigma_break')
+
+
+def sigma_keys(run, row=None):
+    """The sigma(z) entries of a theta dict, from the RUN's own manifest.
+
+    forecast.sigma_MUV_of ASSERTS these rather than defaulting them -- a
+    missing key would evaluate one model with the other one's parameter -- so
+    every consumer needs them, and every consumer was reading them out of the
+    manifest by hand: astro_at_z, notebook 07 cell 1, notebook 08 cell 11 and
+    notebook 09 cells 1 and 19. Four copies of one four-line rule.
+
+    Chains written before 2026-08-26 carry no 'sigma_z_model' key. Those runs
+    are necessarily the broken form, so it is selected EXPLICITLY rather than
+    left to the class default, which is now 'acc': an old chain must be read
+    under the form it was actually fitted with, not under the new one.
+
+    Returns only the keys the selected model uses. A theta built from this is
+    complete for forecast.sigma_MUV_of and carries nothing meaningless.
+    """
+    g = (lambda n: float(row[run.cols[n]]) if (row is not None and n in run.cols)
+         else (run.pinned[n] if n in run.pinned else run.med(n)))
+    smod = run.flags.get('sigma_z_model')
+    if smod is None:
+        assert 'sigma_break' in run.flags, (
+            f'{run.tag}: manifest has neither sigma_z_model nor sigma_break, '
+            'so the sigma(z) form it was fitted under is unknown')
+        smod = 'broken'
+    assert smod in C.SIGMA_Z_MODELS, f'{run.tag}: sigma_z_model={smod!r}'
+    if smod == 'acc':
+        idx = float(run.flags.get('sigma_acc_index', C.SIGMA_ACC_INDEX))
+        if not run.has('sigma_acc'):
+            # A run that did not sample the growth parameter. sigma_acc = 0 is
+            # the NESTED NULL -- exactly constant scatter -- not a missing
+            # value: the A.2 "no growth" runs are precisely this, and asserting
+            # here would break them. It is an error only if dsig says the run
+            # DID sample it.
+            assert not run.flags.get('dsig'), (
+                f'{run.tag} has dsig=True and sigma_z_model=acc but neither a '
+                'sigma_acc column nor a pinned value')
+            return dict(sigma_z_model='acc', sigma_acc=0.0,
+                        sigma_acc_index=idx)
+        return dict(sigma_z_model='acc', sigma_acc=g('sigma_acc'),
+                    sigma_acc_index=idx)
+    # BROKEN. A run with a PINNED backbone inherits the break from its SOURCE,
+    # not from its own flags, which normalise sigma_break away when dsig is off.
+    brk = float(run.flags.get('sigma_break', 0.) or 0.)
+    if brk == 0. and 'dsigma_MUV_dz' in run.pinned:
+        brk = float(C.source_flag(run.flags.get('backbone_from', 'uvlf'),
+                                  'sigma_break', 0.))
+    return dict(sigma_z_model='broken', sigma_break=brk,
+                dsigma_MUV_dz=(g('dsigma_MUV_dz') if run.has('dsigma_MUV_dz')
+                               else 0.))
+
+
 def astro_at_z(run, z, row=None):
     """Backbone dict for mz.* at redshift z.
 
@@ -354,27 +410,30 @@ def astro_at_z(run, z, row=None):
     """
     g = (lambda n: float(row[run.cols[n]]) if (row is not None and n in run.cols)
          else (run.pinned[n] if n in run.pinned else run.med(n)))
-    ds = g('dsigma_MUV_dz') if run.has('dsigma_MUV_dz') else 0.
-    # the sigma(z) FORM is a property of the run, recorded in its manifest:
-    # sigma_break = 0 -> LINEAR about Z_PIV; > 0 -> BROKEN, the slope acting
-    # only above the break. ('one-sided' was used for this and for a
-    # one-sided posterior LIMIT; the two are unrelated, so this is 'broken'.)
-    # a run with a PINNED backbone inherits the form from its source, not from
-    # its own flags (which normalise sigma_break away when dsig is off)
-    brk = float(run.flags.get('sigma_break', 0.) or 0.)
-    if brk == 0. and 'dsigma_MUV_dz' in run.pinned:
-        brk = float(C.source_flag(run.flags.get('backbone_from', 'uvlf'),
-                                  'sigma_break', 0.))
+    # WHICH MODEL. A property of the RUN, from its manifest, never of the
+    # code that reads it. Chains written before 2026-08-26 carry no
+    # 'sigma_z_model' key; for those the presence of sigma_break is asserted
+    # and 'broken' selected explicitly, so an old chain is interpreted under
+    # the form it was actually fitted with rather than under the new default.
+    # WHICH MODEL, and its parameters: one rule, in sigma_keys() above.
+    sk = sigma_keys(run, row)
     # ONE implementation of sigma_MUV(z): mz.sigma_MUV_of_z, which applies the
-    # break and the floor. This function wrote the same three lines out again
-    # -- a fifth copy, alongside the two likelihood modules, forecast.py and
+    # freeze and the floor. This function wrote the same three lines out again
+    # -- a fifth copy, alongside the four likelihood modules, forecast.py and
     # notebook 08 -- and they agreed only by inspection.
+    sig = (mz.sigma_MUV_of_z(z, g('sigma_MUV'), model='acc',
+                             sigma_acc=sk['sigma_acc'],
+                             index=sk['sigma_acc_index'],
+                             z_freeze=C.z_uvlf_max())
+           if sk['sigma_z_model'] == 'acc'
+           else mz.sigma_MUV_of_z(z, g('sigma_MUV'), sk['dsigma_MUV_dz'],
+                                  sk['sigma_break'], z_freeze=C.z_uvlf_max()))
     return dict(epsstar=10**g('log10_epsstar'),
                 dlog10epsstardz=g('dlog10epsstardz'),
                 Mc=10**g('log10_Mc'), alphastar=g('alphastar'),
                 betastar=g('betastar'),
                 dlog10Mc_dz=g('dlog10Mc_dz') if run.has('dlog10Mc_dz') else 0.,
-                sigma_MUV=float(mz.sigma_MUV_of_z(z, g('sigma_MUV'), ds, brk)))
+                sigma_MUV=float(sig))
 
 
 def line_pars(run, row=None):
@@ -408,7 +467,12 @@ def th_of(run, z, row=None):
     """
     a = astro_at_z(run, z, row)
     lp = line_pars(run, row)
-    return dict(dkappa=lp['dkappa'], p_Ha=lp['p_Ha'], f_Ha=lp['f_Ha'],
+    # sigma_MUV comes back ALREADY evaluated at z, so the growth is switched
+    # off here and forecast.sigma_MUV_of becomes a no-op rather than applying
+    # the redshift dependence a second time. 'broken' with both terms zero is
+    # the identity for either model.
+    return dict(sigma_z_model='broken',
+                dkappa=lp['dkappa'], p_Ha=lp['p_Ha'], f_Ha=lp['f_Ha'],
                 A1_dust=lp['A1'], q_dust=lp['q'], r_dust=lp['r'],
                 sigma_A=lp['sigma_A'], beta1=lp['beta1'], n_att=lp['n_att'],
                 sigma_MUV=a['sigma_MUV'], dsigma_MUV_dz=0.0, sigma_break=0.0)
@@ -615,6 +679,7 @@ LATEX = {'alphastar': r'$\alpha_*$', 'betastar': r'$\beta_*$',
          'log10_epsstar': r'$\log_{10}\epsilon_*$',
          'dlog10epsstardz': r'$d\log_{10}\epsilon_*/dz$',
          'log10_Mc': r'$\log_{10}M_c$', 'sigma_MUV': r'$\sigma_{M_{\rm UV}}$',
+         'sigma_acc': r'$\sigma_{\rm acc}$',
          'dsigma_MUV_dz': r'$d\sigma_{M_{\rm UV}}/dz$',
          'dkappa': r'$\Delta\kappa$', 'p_Ha': r'$p_{{\rm H}\alpha}$',
          'f_Ha': r'$f_{{\rm H}\alpha}$', 'A1_dust': r'$A_1$', 'q_dust': r'$q$', 'r_dust': r'$r$',
@@ -721,23 +786,45 @@ def fig_epsstar(runs, zs=(5., 8., 11.), out=None, n_draw=120):
 
 
 def fig_sigma_muv(runs, zg=None, out=None, n_draw=200):
-    """sigma_MUV(z). Flat for runs without dsig, by construction."""
+    """sigma_MUV(z), per draw, through mz.sigma_MUV_of_z.
+
+    This wrote the broken-linear form out by hand -- a SIXTH copy, with its own
+    floor literal and no freeze. Handed an accretion-form run it computed
+    sigma + 0 x (z - 5), i.e. a FLAT LINE: the figure that IS the sigma(z)
+    result would have shown no evolution at all, silently. It now reads the
+    form from the manifest through sigma_keys and evaluates the one
+    implementation, which carries the floor and the freeze with it.
+
+    ylim is no longer pinned at 2.0. sigma(12.5) reaches 1.9 under the fitted
+    accretion form, so the 84th percentile was being clipped by the axis.
+    """
     zg = np.linspace(3.5, 13., 100) if zg is None else zg
     fig, ax = plt.subplots(figsize=(6.4, 4.3), constrained_layout=True)
     for r in runs:
-        idx = r.sample(n_draw)
-        ds = r.col('dsigma_MUV_dz') if r.has('dsigma_MUV_dz') else np.zeros(len(r.chain))
-        brk = float(r.flags.get('sigma_break', 0.) or 0.)
-        dz = np.maximum(0., zg - brk) if brk > 0 else (zg - C.Z_PIV)
-        cur = np.array([np.maximum(0.05, r.col('sigma_MUV')[i] + ds[i] * dz)
-                        for i in idx])
+        sk = sigma_keys(r)
+        acc = sk['sigma_z_model'] == 'acc'
+        grow = C.sigma_z_name(sk['sigma_z_model'])
+        gv = (r.col(grow) if r.has(grow)
+              else np.full(len(r.chain), float(sk[grow])))
+        s0 = r.col('sigma_MUV')
+        cur = np.array([
+            mz.sigma_MUV_of_z(zg, s0[i], model='acc', sigma_acc=gv[i],
+                              index=sk['sigma_acc_index'],
+                              z_freeze=C.z_uvlf_max())
+            if acc else
+            mz.sigma_MUV_of_z(zg, s0[i], gv[i], sk['sigma_break'],
+                              z_freeze=C.z_uvlf_max())
+            for i in r.sample(n_draw)])
         ax.fill_between(zg, np.percentile(cur, 16, axis=0),
                         np.percentile(cur, 84, axis=0), color=r.color, alpha=0.25, lw=0)
         ax.plot(zg, np.median(cur, axis=0), color=r.color, lw=1.8,
-                ls='-' if r.has('dsigma_MUV_dz') else '--', label=r.label)
-    ax.set(xlabel='$z$', ylabel=r'$\sigma_{M_{\rm UV}}(z)$ [mag]', ylim=(0, 2.0))
+                ls='-' if r.has(grow) else '--', label=r.label)
+    ax.axvline(C.z_uvlf_max(), color='0.6', lw=0.8, ls=':', zorder=0)
+    ax.set(xlabel='$z$', ylabel=r'$\sigma_{M_{\rm UV}}(z)$ [mag]')
+    ax.set_ylim(bottom=0.)
     ax.legend(fontsize=8, frameon=False)
-    ax.set_title(r'solid: $d\sigma/dz$ free    dashed: fixed', fontsize=9)
+    ax.set_title('solid: growth sampled    dashed: fixed    '
+                 'dotted: frozen above', fontsize=9)
     if out:
         fig.savefig(out, dpi=300, bbox_inches='tight')
     return fig
@@ -1072,7 +1159,8 @@ def fig_decrement(runs, out=None, n_draw=200):
     return fig
 
 
-def fig_xi_ion(runs, zs=(5., 7., 9.), out=None, n_draw=120, xi_obs=(25.4, 25.8)):
+def fig_xi_ion(runs, zs=(5., 7., 9.), out=None, n_draw=120, xi_obs=(25.4, 25.8),
+               mh_lim=(1e9, 1e13)):
     """xi_ion (1 - f_esc) at fixed HALO MASS.
 
     Both luminosities are pinned by their own luminosity function at that Mh, so
@@ -1083,47 +1171,106 @@ def fig_xi_ion(runs, zs=(5., 7., 9.), out=None, n_draw=120, xi_obs=(25.4, 25.8))
     The measured quantity is the PRODUCT. The right-hand axis shows the f_esc
     implied IF xi_ion = 10^25.5, so the degeneracy is visible rather than
     resolved by fiat.
+
+    mh_lim bounds the halo masses drawn. The model is defined on
+    model.MH_DEFAULT = 1e7 to 1e14, but log10 xi = const + (p_Ha - 1) log10 SFR
+    and f_duty drives the SFR to nothing at the bottom of that grid, so the
+    unrestricted panel is 5-8 dex tall and the interesting decade occupies a
+    tenth of it. Passing mh_lim=None restores the full range.
     """
     Q_PER_L = 1. / 1.37e-12          # Case B, 1e4 K, ne = 100 cm^-3
     fig, ax = plt.subplots(figsize=(6.8, 4.6), constrained_layout=True)
+
+    def _logxi(z, ls, lp, dust=True):
+        """log10[xi_ion (1 - f_esc)] on a log-SFR grid.
+
+        The two A_Ha evaluations use the SAME freeze (none), so the dust
+        cancels: logLHa_logSFR subtracts 0.4 A and this adds it back. dust=False
+        evaluates the same expression with the attenuation switched off, which
+        must give the identical answer -- asserted by the caller.
+        """
+        A1, q, r = (lp['A1'], lp['q'], lp['r']) if dust else (0., 0., 0.)
+        A = mz.A_Ha(z, ls, A1, q, r)
+        logLHa_int = mz.logLHa_logSFR(z, ls, A1, q, r,
+                                      lp['dkappa'], lp['p_Ha']) + 0.4 * A
+        return np.log10(10**logLHa_int * Q_PER_L / (10**ls / C.KAPPA_UV))
+
     for r in runs:
         for z, lw in zip(zs, (2.0, 1.4, 1.0)):
             t = tab(z)
-            idx = r.sample(n_draw)
+            keep = (np.ones_like(t['Mh'], dtype=bool) if mh_lim is None
+                    else (t['Mh'] >= mh_lim[0]) & (t['Mh'] <= mh_lim[1]))
+            assert keep.sum() > 10, f'mh_lim leaves {keep.sum()} halo bins'
+            mh = t['Mh'][keep]
             cur = []
-            for i in idx:
+            for i in r.sample(n_draw):
                 a = astro_at_z(r, z, r.chain[i])
                 lp = line_pars(r, r.chain[i])
                 fst = mz.fstar_z21(t['z'], t['Mh'], a, t['OmB_over_OmM'])
-                ls = np.log10(t['Mhdot'] * fst * mz.fduty_z21(t['z'], t['Mh']))
-                A = mz.A_Ha(z, ls, lp['A1'], lp['q'], lp['r'])
-                logLHa_int = mz.logLHa_logSFR(z, ls, lp['A1'], lp['q'], lp['r'],
-                                              lp['dkappa'], lp['p_Ha']) + 0.4 * A
-                LUV = 10**ls / C.KAPPA_UV
-                cur.append(np.log10(10**logLHa_int * Q_PER_L / LUV))
+                ls = np.log10(t['Mhdot'] * fst
+                              * mz.fduty_z21(t['z'], t['Mh']))[keep]
+                cur.append(_logxi(z, ls, lp))
             cur = np.array(cur)
-            ax.fill_between(t['Mh'], np.percentile(cur, 16, axis=0),
+            assert np.isfinite(cur).all(), (
+                f'{r.tag} z={z}: non-finite xi_ion inside mh_lim; the halo grid '
+                'reaches masses where f_duty has driven the SFR to zero')
+            # the dust MUST cancel -- proved, not assumed
+            _lp0 = line_pars(r)
+            _a0 = astro_at_z(r, z)
+            _ls0 = np.log10(t['Mhdot']
+                            * mz.fstar_z21(t['z'], t['Mh'], _a0,
+                                           t['OmB_over_OmM'])
+                            * mz.fduty_z21(t['z'], t['Mh']))[keep]
+            assert np.allclose(_logxi(z, _ls0, _lp0, dust=True),
+                               _logxi(z, _ls0, _lp0, dust=False),
+                               rtol=0, atol=1e-12), (
+                'the dust no longer cancels in xi_ion: logLHa_logSFR and the '
+                'A_Ha added back here are using different freeze redshifts')
+            ax.fill_between(mh, np.percentile(cur, 16, axis=0),
                             np.percentile(cur, 84, axis=0), color=r.color,
                             alpha=0.18, lw=0)
-            ax.plot(t['Mh'], np.median(cur, axis=0), color=r.color, lw=lw,
+            ax.plot(mh, np.median(cur, axis=0), color=r.color, lw=lw,
                     label=f'{r.label} $z={z:g}$')
+
     ax.axhspan(*xi_obs, color='0.85', zorder=0)
-    ax.text(ax.get_xlim()[0] * 2, np.mean(xi_obs), r'  measured $\xi_{\rm ion}$',
-            fontsize=8, va='center', color='0.3')
+    # axes-x, data-y: no dependence on xlim, which at this point is still the
+    # default (0, 1) because xscale='log' has not been set yet. The old version
+    # placed this text at x = ax.get_xlim()[0] * 2 = 0, off a log axis.
+    ax.text(0.02, np.mean(xi_obs), r'measured $\xi_{\rm ion}$', fontsize=8,
+            va='center', ha='left', color='0.3',
+            transform=ax.get_yaxis_transform())
     ax.set(xscale='log', xlabel=r'$M_h\ [M_\odot]$',
            ylabel=r'$\log_{10}[\xi_{\rm ion}(1-f_{\rm esc})]$  [Hz erg$^{-1}$]')
+
     ax2 = ax.twinx()
     lo, hi = ax.get_ylim()
     ax2.set_ylim(lo, hi)
-    ticks = np.arange(np.ceil(lo * 5) / 5, hi, 0.2)
+    # AT MOST ~8 ticks, and only where f_esc is distinguishable from 1: below
+    # xi_ref - 1 the label is 1.00 to two decimals for every value, so a fixed
+    # 0.2 dex step over a tall axis produced dozens of identical labels.
+    xi_ref = 25.5
+    # capped ABOVE at xi_ref too: f_esc = 1 - 10^(v - xi_ref) goes negative
+    # there, which is not a small f_esc but a statement that xi_ion must exceed
+    # xi_ref. Labelling it "-0.26" invites the reader to take it as a value.
+    t_lo, t_hi = max(lo, xi_ref - 1.0), min(hi, xi_ref)
+    step = max(0.2, np.round((t_hi - t_lo) / 8., 1)) if t_hi > t_lo else 0.2
+    ticks = np.arange(np.ceil(t_lo / step) * step, t_hi, step)
     ax2.set_yticks(ticks)
-    ax2.set_yticklabels([f'{1 - 10**(v - 25.5):.2f}' for v in ticks], fontsize=8)
-    ax2.set_ylabel(r'implied $f_{\rm esc}$ IF $\xi_{\rm ion}=10^{25.5}$', fontsize=9)
+    ax2.set_yticklabels([f'{1 - 10**(v - xi_ref):.2f}' for v in ticks],
+                        fontsize=8)
+    ax2.set_ylabel(rf'implied $f_{{\rm esc}}$ IF $\xi_{{\rm ion}}=10^{{{xi_ref:g}}}$',
+                   fontsize=9)
+    if hi > xi_ref:
+        # the curve reaches above xi_ref somewhere in the panel: no escape
+        # fraction reproduces it and xi_ion itself has to be larger. Said, not
+        # left as a blank stretch of unlabelled axis.
+        ax2.axhline(xi_ref, color='0.6', lw=0.8, ls=':')
+        ax2.text(1.0, xi_ref, r' $f_{\rm esc}=0$ ', fontsize=7, color='0.4',
+                 va='bottom', ha='right', transform=ax2.get_yaxis_transform())
     ax.legend(fontsize=7.5, frameon=False, loc='lower right')
     if out:
         fig.savefig(out, dpi=300, bbox_inches='tight')
     return fig
-
 
 # ==========================================================================
 # 7. Tables

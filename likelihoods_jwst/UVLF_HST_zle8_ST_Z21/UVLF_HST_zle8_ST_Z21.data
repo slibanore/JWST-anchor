@@ -37,3 +37,9 @@ UVLF_HST_zle8_ST_Z21.sigma_break = 0.0
 
 UVLF_HST_zle8_ST_Z21.z_piv_sigma = 5.0
 UVLF_HST_zle8_ST_Z21.sigma_MUV_floor = 0.05
+
+# sigmaMUV redshift evolution
+UVLF_HST_zle8_ST_Z21.sigma_z_model = 'broken'
+UVLF_HST_zle8_ST_Z21.sigma_acc_index = 1.0
+UVLF_HST_zle8_ST_Z21.z_sigma_freeze = 12.5
+UVLF_HST_zle8_ST_Z21.acc_omegas = (0.3099, 9.1e-05, 0.69001)
