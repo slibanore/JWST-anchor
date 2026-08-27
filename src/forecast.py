@@ -48,24 +48,13 @@ RIX = {n: i for i, n in enumerate(R.PAR_NAMES)}
 LAM = C.LAM
 LOG_LSUN_ERG = np.log10(3.826e33)
 
-# The ratio calibration's upper edge is a fitted-sample property recorded in
-# config; the other two are measured by notebook 01 and read from its manifest,
-# so that none of them is a hand-copied number that can drift from the data.
-Z_RATIO_MAX = C.R3R2_ZRANGE[1]
-
-
-def z_dust_max():
-    """Last redshift the Halpha luminosity function reaches (z_eff)."""
-    return C.data_fact('z_half_max')
-
-
-def z_dec_max():
-    """Last redshift the Balmer-decrement sample reaches."""
-    return C.data_fact('z_dec_max')
-
-def z_uvlf_max():
-    """Last redshift the ultraviolet luminosity function reaches (z_eff)."""
-    return C.z_uvlf_max()
+# All three freeze points are DEFINED IN config.py and only forwarded here, so
+# that a reader looking for any of them finds all three in the same place. The
+# forwarding exists because the call sites below read better with a local name.
+Z_RATIO_MAX = C.Z_RATIO_MAX
+z_dust_max = C.z_dust_max
+z_dec_max = C.z_dec_max
+z_uvlf_max = C.z_uvlf_max
 
 def A_Ha(th, logsfr, z, freeze_z='data'):
     """Attenuation in magnitudes, floored at zero, frozen in z above the data.
@@ -121,9 +110,8 @@ def _p_eff(th, line, rr, logsfr, x_dust):
 
       * The ratio term. For [OIII] the local slope is a1 + 2 aq u, not a1: the
         quadratic makes it depend on SFR. For [OII] it is b1. For Halpha and
-        Hbeta there is no ratio and the term is zero. The paper draft's Eq. for
-        p_eff omits the 2 aq u; the methodology note omits the ratio slope
-        altogether. The code is the model and both documents follow it.
+        Hbeta there is no ratio and the term is zero. Both documents now write
+        the full term; this note used to say they did not, and it was stale.
       * The attenuation ratio r_ell multiplies the dust bend, because the mean
         relation of a line other than Halpha bends through ITS OWN attenuation.
       * The indicator. A = max(0, X) is not differentiable at the switch-on, and
@@ -199,15 +187,24 @@ def _x_dust(th, logsfr, z, freeze_z='data'):
             + th['r_dust'] * (z_d - C.Z_PIV))
 
 
-def make_logL_of(th, rr):
-    """Return logL_of(line, log10 SFR, z) -> observed log10 L in SOLAR units."""
+def make_logL_of(th, rr, freeze_z='data'):
+    """Return logL_of(line, log10 SFR, z) -> observed log10 L in SOLAR units.
+
+    freeze_z is passed through to the DUST term only (see _resolve_freeze):
+    'data' freezes it at the last redshift the Halpha LF reaches, which is what
+    the forecast must do; None leaves it unfrozen, which is what the appendix
+    figures want, since they exist to display that extrapolation. The ratio and
+    decrement clips are properties of their own calibrations and always apply.
+    It is an argument rather than two functions because two functions is how
+    src/figures.py came to carry a second, slightly different copy of this.
+    """
     def logL_of(line, log10_dotM, z):
         s = np.asarray(log10_dotM, dtype=float)
         # np.clip keeps arrays as arrays: this was float(np.clip(...)), which
         # raised on a vector z rather than clipping it.
         z_r = np.clip(np.asarray(z, dtype=float), C.R3R2_ZRANGE[0], Z_RATIO_MAX)
         z_d = np.minimum(np.asarray(z, dtype=float), z_dec_max())
-        A = A_Ha(th, s, z)
+        A = A_Ha(th, s, z, freeze_z)
         logLHa_obs = (mz.KAPPA_FID_LOG + th['dkappa'] + C.LOGSFR_PIV_HA
                       + th['p_Ha'] * (s - C.LOGSFR_PIV_HA) - 0.4 * A)
         if line == 'Ha':

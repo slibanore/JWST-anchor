@@ -71,21 +71,6 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
     for f in ('UVLF_HST.txt', 'UVLF_JWST.txt', 'Beta_parameters.txt'):
         shutil.copy(f'{C.DATA_DIR}/{f}', f'{C.MP_DIR}/data/UVLF/{f}')
 
-    _fixed = C.fixed(flags)
-    _pinned = [m for m in C.SIGMA_Z_MODELS if C.sigma_z_name(m) in _fixed]
-    assert len(_pinned) <= 1, f'two growth parameters pinned at once: {_pinned}'
-    # ON when the growth parameter is SAMPLED or PINNED, under EITHER model.
-    _growth_on = bool(flags.dsig) or bool(_pinned)
-    # The FORM follows whichever parameter was pinned: a fixed backbone
-    # inherits the source run's sigma(z) model, not this run's default.
-    _mod = _pinned[0] if _pinned else flags.sigma_z_model
-    if _pinned:
-        _src = C.source_flag(flags.backbone_from, 'sigma_z_model', _mod)
-        assert _src == _mod, (
-            f'{flags.backbone_from} pins {C.sigma_z_name(_mod)} but its '
-            f'manifest records sigma_z_model={_src!r}')
-        
-
     exp = C.experiments(flags)
     ids = C.dataset_ids(flags)
     var = set(C.declared(flags))
@@ -139,19 +124,6 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
             _set_attr(C.MP_LIK, name, 'z_piv_sigma', C.Z_PIV)
             _set_attr(C.MP_LIK, name, 'sigma_break', _brk)
 
-        if name.startswith('UVLF'):
- 
-            # z_piv_sigma and sigma_break belong with use_dsigma_MUV_dz, in the
-            # branch above: the HaLF module READS all three. They were written
-            # only for the UVLF modules, so a pinned Halpha run evaluated the
-            # inherited slope linearly from z = 5 instead of one-sided above 8.
-            _set_attr(C.MP_LIK, name, 'z_piv_sigma', C.Z_PIV)
-            # When the backbone is PINNED from another run, the sigma(z) FORM
-            # must be inherited with the slope: the same dsigma_MUV_dz means
-            # different things under the linear and one-sided forms.
-            brk = (C.source_flag(flags.backbone_from, 'sigma_break', 0.0)
-                   if 'dsigma_MUV_dz' in C.fixed(flags) else flags.sigma_break)
-            _set_attr(C.MP_LIK, name, 'sigma_break', brk)
         if name.startswith('UVLF'):
             _set_attr(C.MP_LIK, name, 'use_dustz', flags.dustz)
         if name in ids:

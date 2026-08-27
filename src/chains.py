@@ -36,7 +36,7 @@ number as an upper bound for budgeting and trust the production-measured rate.
 import subprocess, glob, time, json, signal, shutil
 from config import (BASE as NEW_BASE, GALLUMI_DIR, MP_DIR, CLASS_DIR,
                     ANALYSIS_DIR, DATA_DIR as JWST_DIR, CHAIN_DIR,
-                    fig_dir, EDGE_FRAC_REPORT, EDGE_FRAC_QUOTE)
+                    fig_dir, EDGE_FRAC_REPORT, EDGE_FRAC_QUOTE, COSMO_TOL)
 import os
 import numpy as np
 import matplotlib.pyplot as plt
@@ -62,16 +62,48 @@ from classy import Class
 # Mc_slope upper bound 6 (not GALLUMI's 3): the deliberate prior widening of tex
 # Sec. "Joint run" (HST-only posterior piles against the old bound).
 # ----------------------------------------------------------------------------------
+# START VALUES COME FROM config.COSMO, not from a second copy of the numbers.
+# They used to be written out here, and write_param_file emits the cosmology
+# block from THIS table -- so the cosmology CLASS actually ran with came from
+# chains.py while the cosmology every manifest recorded, and assert_cosmology
+# checked, came from config.py. They agreed, but nothing enforced it, and this
+# is the same duplication the CLASS_ARGS note below describes.
+# Only the BOX and the proposal width are stated here; those are sampler
+# settings, not cosmology. MontePython units: omega_b is scaled by 0.01 and
+# A_s enters as ln(10^10 A_s).
+from config import COSMO as _COSMO      # noqa: E402
+
+# The .param file has always carried these at the precision written below, and
+# every chain on disk was run with exactly these numbers. They are ROUNDED to
+# that precision on purpose: deriving them and writing full float precision
+# would change the value CLASS is handed in the sixth significant digit, which
+# is harmless physically and still a change, and this file should not silently
+# make one. The assertions are the point of the exercise -- they fail if
+# config.COSMO is edited and this table is not.
+_OB = round(_COSMO['omega_b'] * 100., 5)          # MontePython scale 0.01
+_OC = round(_COSMO['omega_cdm'], 7)
+_HH = round(_COSMO['h'], 4)
+_AS = round(float(np.log(_COSMO['A_s'] * 1e10)), 4)
+_NS = round(_COSMO['n_s'], 7)
+
 COSMO_PARS = {                       # name: (start, lo, hi, sigma_free, scale)
-    # Zeus21-native LCDM: starts = vanilla Zeus21 defaults (inputs.py L79-80,
-    # commit 9f2d210). h sampled directly (no theta_s); sigma8/Omega_m DERIVED.
-    # tau_reio FIXED in CLASS_ARGS (UVLF/HaLF carry no tau information).
-    'omega_b':      (2.23828,   0., None, 0.5,  0.01),   # BBN prior in-likelihood
-    'omega_cdm':    (0.1201075, 0., 1.,   0.02, 1),
-    'h':            (0.6781,    0.4, 1.0, 0.05, 1),
-    'ln10^{10}A_s': (3.0448,    1.6, 4.0, 0.1,  1),
-    'n_s':          (0.9660499, 0.7, 1.3, 0.02, 1),
+    'omega_b':      (_OB, 0., None, 0.5,  0.01),   # BBN prior in-likelihood
+    'omega_cdm':    (_OC, 0., 1.,   0.02, 1),
+    'h':            (_HH, 0.4, 1.0, 0.05, 1),
+    'ln10^{10}A_s': (_AS, 1.6, 4.0, 0.1,  1),
+    'n_s':          (_NS, 0.7, 1.3, 0.02, 1),
 }
+# The cosmology written into the .param must be config.COSMO to within the
+# tolerance every entry point already asserts.
+assert abs(_OB * 0.01 / _COSMO['omega_b'] - 1.) < COSMO_TOL
+assert abs(_OC / _COSMO['omega_cdm'] - 1.) < COSMO_TOL
+assert abs(_HH / _COSMO['h'] - 1.) < COSMO_TOL
+assert abs(np.exp(_AS) * 1e-10 / _COSMO['A_s'] - 1.) < COSMO_TOL
+assert abs(_NS / _COSMO['n_s'] - 1.) < COSMO_TOL
+assert (_OB, _OC, _HH, _AS, _NS) == (2.23828, 0.1201075, 0.6781, 3.0448,
+                                     0.9660499), (
+    'the cosmology written into the .param file has moved off the values every '
+    'chain on disk was run with: (%r)' % ((_OB, _OC, _HH, _AS, _NS),))
 # ONE DEFINITION. These tables used to be duplicated here AND in config.py, and
 # write_param_file below emits the backbone block from THIS copy -- so a change
 # made in config (a widened prior, a reparametrization) would silently not reach

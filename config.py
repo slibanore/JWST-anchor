@@ -29,7 +29,7 @@ import math
 import json
 import os
 import subprocess
-from dataclasses import dataclass, asdict, field
+from dataclasses import dataclass, asdict
 
 # ============================================================================
 # 1. Paths
@@ -89,6 +89,18 @@ COSMO_TOL = 1e-4
 # The likelihood .data files carry rho_crit; it must match this cosmology.
 RHO_CRIT = 276932671674.0864     # Msun / Mpc^3 * h^-2 convention of the modules
 
+# The cosmology the PUBLISHED luminosity functions assume, (h, Omega_m). It is
+# NOT our cosmology: it is the frame the data are quoted in, and every
+# Alcock-Paczynski rescaling -- in the three UVLF modules, in the HaLF module
+# and in src/figures.py -- converts from it. Written here once because it was
+# a bare (.7, .3) literal in eight places in the figures module alone.
+DATA_REF_COSMO = (0.7, 0.3)
+
+# Redshift cut of the HST compilation used whenever the JWST-era block is
+# present: the module keeps rows with z < HST_ZLE8_CUT, which is 51 of the 61.
+# A literal here and a literal in the module is one edit away from disagreeing.
+HST_ZLE8_CUT = 8.5
+
 
 # ============================================================================
 # 3. Pivots and frozen model conventions
@@ -113,6 +125,9 @@ ALPHA_ACCRETION = 0.79    # exponential accretion, dMh/dz = -0.79 Mh
 # consumers MUST clip z to this range: zeus21 evaluates the model to z ~ 35,
 # where extrapolating b2 would drive R2 down by ~4 dex.
 R3R2_ZRANGE = (3.8, 8.9)
+# The upper edge, named, because three modules clip on it and a bare
+# R3R2_ZRANGE[1] at each call site is the same number written three times.
+Z_RATIO_MAX = 8.9
 R3R2_SFRRANGE = (-1.5, 2.5)
 
 # Error floors on Phi, applied inside the likelihood modules.
@@ -275,11 +290,18 @@ SIGMA_Z_MODELS = ('acc', 'broken')
 class Flags:
     """Complete description of a run configuration.
 
-    lens_uvlf / lens_half are SEPARATE. The variant suite showed the lensed
-    UVLF data to be redundant with the blank fields (and one bin in mild
-    tension), while the lensed HaLF data (MAGNIF at z ~ 4.5) are NOT
-    reproducible from blank-field data. A single lensing switch cannot express
-    the configuration those results imply.
+    lens_uvlf / lens_half are SEPARATE, and the reason is COVERAGE, not trust
+    in magnification. The lensed HaLF data (MAGNIF at z ~ 4.5) reach
+    log10 Mh ~ 10.8, the same halo masses the blank-field UV LF constrains, so
+    keeping them adds information where an independent observable can check it.
+    The lensed UVLF data reach log10 Mh ~ 9.3-9.7, more than a decade below
+    anything the line data test.
+
+    They are NOT redundant, which an earlier version of this docstring claimed:
+    including them moves alphastar by +0.86 sigma, dlog10eps*/dz by +0.82 and
+    log10eps* by +0.65, coherently and in the same direction. Excluding them is
+    a choice with a stated consequence, not a free one. A single lensing switch
+    cannot express the configuration those results imply.
     """
     sector: str = 'joint'      # 'uvlf' | 'halpha' | 'joint'
     lens_uvlf: bool = True
@@ -613,6 +635,18 @@ def sigma_z_name(model: str) -> str:
 OMEGA_R_FID = 9.1e-5
 ACC_OMEGAS = (COSMO_DERIVED['Omega_m'], OMEGA_R_FID,
               1. - COSMO_DERIVED['Omega_m'] - OMEGA_R_FID)
+
+
+def z_dust_max():
+    """Last z_eff of the Halpha luminosity function, from notebook 01's
+    manifest. The dust redshift term r_dust is frozen above it."""
+    return data_fact('z_half_max')
+
+
+def z_dec_max():
+    """Last redshift of the Balmer-decrement sample, from notebook 01's
+    manifest. The intrinsic-decrement trend beta1 is frozen above it."""
+    return data_fact('z_dec_max')
 
 
 def z_uvlf_max():

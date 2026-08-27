@@ -230,6 +230,19 @@ def muUV_from_tables_z21(tab, a):
     return MAG_ZP - 2.5 * np.log10(SFR / KAPPA_UV)
 
 
+def logSFR_from_tables_z21(tab, a):
+    """log10 SFR(Mh) using the precomputed cosmology tables.
+
+    THE ONE IMPLEMENTATION of the product Mhdot * fstar * fduty on a cached
+    table. src/figures.py wrote it out in seven places, which is how a figure
+    comes to show a different backbone from the one that was fitted.
+    SFR_z21 is the same quantity computed from scratch; this is the cached
+    form, and it is what every consumer of sfr_cosmo_tables_z21 should call.
+    """
+    fst = fstar_z21(tab['z'], tab['Mh'], a, tab['OmB_over_OmM'])
+    return np.log10(tab['Mhdot'] * fst * fduty_z21(tab['z'], tab['Mh']))
+
+
 def phi_uvlf_z21(tab, MUV, dMUV, a):
     """UVLF at one data bin: erf kernel over the HMF -- the SAME observational
     layer as the certified GALLUMI likelihoods (scatter sigma_MUV in `a`)."""

@@ -502,9 +502,13 @@ def tab(z):
 _P25, _W25 = np.polynomial.legendre.leggauss(25)
 
 
+# The frame the published luminosity functions are quoted in, from config.
+H_REF, OM_REF = C.DATA_REF_COSMO
+
+
 def rcom(z, h, Om):
     x = z / 2. * _P25 + z / 2.
-    return 299792.458 * (z / 2.) * np.dot(
+    return mz.C_KMS * (z / 2.) * np.dot(
         1. / np.sqrt(Om * (1 + x)**3 + 1. - Om), _W25) / (100. * h)
 
 
@@ -572,7 +576,7 @@ def uvlf_data(era='jwst', dustz=False):
     h, Om = cosmo().h(), cosmo().Omega_m()
     if era == 'hst':
         a = np.loadtxt(f'{C.DATA_DIR}/UVLF_HST.txt')
-        a[:, 4] = np.maximum(0.2 * a[:, 3], a[:, 4])
+        a[:, 4] = np.maximum(C.MIN_ERROR * a[:, 3], a[:, 4])
         for i in range(len(a)):
             z, M, wdt = a[i, 0], a[i, 1], a[i, 2]
             nw = wdt - AUV(z, M + wdt / 2, dustz) + AUV(z, M - wdt / 2, dustz)
@@ -580,13 +584,20 @@ def uvlf_data(era='jwst', dustz=False):
             a[i, 3] *= wdt / nw; a[i, 4] *= wdt / nw
         for z in np.unique(a[:, 0]):
             s = a[:, 0] == z
-            Vr = ((rcom(z + .5, .7, .3)**3 - rcom(z - .5, .7, .3)**3)
+            Vr = ((rcom(z + .5, H_REF, OM_REF)**3 - rcom(z - .5, H_REF, OM_REF)**3)
                   / (rcom(z + .5, h, Om)**3 - rcom(z - .5, h, Om)**3))
             a[s, 3:] *= Vr
-            a[s, 1] -= 5. * np.log10(rcom(z, h, Om) / rcom(z, .7, .3))
+            a[s, 1] -= 5. * np.log10(rcom(z, h, Om) / rcom(z, H_REF, OM_REF))
         return a
     a = np.loadtxt(f'{C.DATA_DIR}/UVLF_JWST.txt')
-    a[:, 6] = np.maximum(0.2 * a[:, 5], a[:, 6])
+    # PER DATASET, exactly as UVLF_JWST_ST_Z21 does it: the lensed rows
+    # (Bouwens+22 HFF and GLIMPSE) carry the larger floor because their
+    # published errors omit the magnification systematic. This was a flat 0.2
+    # here, so the figure drew the lensed points with error bars SMALLER than
+    # the ones the likelihood used.
+    _lens = np.isin(a[:, 7].astype(int), C.LENSED_IDS['UVLF_JWST_ST_Z21'])
+    _floor = np.where(_lens, C.MIN_ERROR_LENSED, C.MIN_ERROR)
+    a[:, 6] = np.maximum(_floor * a[:, 5], a[:, 6])
     for i in range(len(a)):
         z, M, wdt = a[i, 0], a[i, 3], a[i, 4]
         if AUV(z, M, dustz) == 0.0 and AUV(z, M - wdt / 2, dustz) == 0.0:
@@ -596,10 +607,10 @@ def uvlf_data(era='jwst', dustz=False):
         a[i, 5] *= wdt / nw; a[i, 6] *= wdt / nw
     for i in range(len(a)):
         ze, z1, z2 = a[i, 0], a[i, 1], a[i, 2]
-        Vr = ((rcom(z2, .7, .3)**3 - rcom(z1, .7, .3)**3)
+        Vr = ((rcom(z2, H_REF, OM_REF)**3 - rcom(z1, H_REF, OM_REF)**3)
               / (rcom(z2, h, Om)**3 - rcom(z1, h, Om)**3))
         a[i, 5:7] *= Vr
-        a[i, 3] -= 5. * np.log10(rcom(ze, h, Om) / rcom(ze, .7, .3))
+        a[i, 3] -= 5. * np.log10(rcom(ze, h, Om) / rcom(ze, H_REF, OM_REF))
     return a
 
 
@@ -609,10 +620,10 @@ def half_data():
     a = np.loadtxt(f'{C.DATA_DIR}/HaLF.txt')
     for i in range(len(a)):
         z, z1, z2 = a[i, 0], a[i, 1], a[i, 2]
-        Vr = ((rcom(z2, .7, .3)**3 - rcom(z1, .7, .3)**3)
+        Vr = ((rcom(z2, H_REF, OM_REF)**3 - rcom(z1, H_REF, OM_REF)**3)
               / (rcom(z2, h, Om)**3 - rcom(z1, h, Om)**3))
         a[i, 5:7] *= Vr
-        a[i, 3] += 2. * np.log10(rcom(z, h, Om) / rcom(z, .7, .3))
+        a[i, 3] += 2. * np.log10(rcom(z, h, Om) / rcom(z, H_REF, OM_REF))
     return a
 
 
@@ -652,20 +663,14 @@ def phi_half(run, z1, z2, Lc, dL, row=None):
     for z, wz in zip(zk, wv):
         a = astro_at_z(run, z, row)
         t = tab(z)
-        fst = mz.fstar_z21(t['z'], t['Mh'], a, t['OmB_over_OmM'])
-        ls = np.log10(t['Mhdot'] * fst * mz.fduty_z21(t['z'], t['Mh']))
-        mu = mz.logLHa_logSFR(z, ls, lp['A1'], lp['q'], lp['r'],
-                              lp['dkappa'], lp['p_Ha'])
-        # the mean relation BENDS where dust switches on, so the SFR
-        # stochasticity propagates through p_Ha - 0.4 q there, not p_Ha
+        ls = mz.logSFR_from_tables_z21(t, a)
         # freeze_z=None: the figures show the model as fitted, unfrozen in z.
-        # The forecast freezes; that difference is now an argument rather than
-        # two functions that disagreed by construction.
+        # The forecast freezes; that difference is an ARGUMENT to the shared
+        # function, not a second copy of it.
         th = th_of(run, z, row)
-        xd = FC._x_dust(th, ls, z, freeze_z=None)
-        p_eff = FC._p_eff(th, 'Ha', None, ls, xd)
-        sHa = np.hypot(lp['f_Ha'] * p_eff * a['sigma_MUV'] / 2.5,
-                       0.4 * sd_A_trunc(xd, lp['sigma_A']))
+        mu = FC.make_logL_of(th, None, freeze_z=None)('Ha', ls, z) \
+            + FC.LOG_LSUN_ERG
+        sHa = FC.sigma_line_dex(th, 'Ha', None, logsfr=ls, z=z, freeze_z=None)
         g = 0.5 * (erf((mu - (Lc - dL / 2)) / (sHa * np.sqrt(2)))
                    - erf((mu - (Lc + dL / 2)) / (sHa * np.sqrt(2))))
         m += wz * simpson(t['H'] * g / dL, x=t['Mh'])
@@ -730,8 +735,7 @@ def fig_sfr_mh(runs, zs=(5., 7., 9.), out=None, n_draw=120):
             cur = []
             for i in idx:
                 a = astro_at_z(r, z, r.chain[i])
-                fst = mz.fstar_z21(t['z'], t['Mh'], a, t['OmB_over_OmM'])
-                cur.append(np.log10(t['Mhdot'] * fst * mz.fduty_z21(t['z'], t['Mh'])))
+                cur.append(mz.logSFR_from_tables_z21(t, a))
             cur = np.array(cur)
             ax.fill_between(t['Mh'], np.percentile(cur, 16, axis=0),
                             np.percentile(cur, 84, axis=0), color=r.color,
@@ -848,15 +852,18 @@ def fig_dust_threshold(runs, zg=None, out=None, n_draw=300):
         # the dust law is now A_Ha = max(0, A1 + q (s - 1) + r (z - 5)); the
         # figure shows A_Ha(z) at the pivot SFR, which is A1 + r (z - 5)
         rr = r.col('r_dust') if r.has('r_dust') else np.zeros(len(r.chain))
-        cur = np.array([np.maximum(0., r.col('A1_dust')[i] + rr[i] * (zg - C.Z_PIV))
-                        for i in idx])
+        # mz.A_Ha at the dust pivot, so the q term vanishes identically;
+        # written this way rather than as A1 + r (z - 5) so that a change to the
+        # attenuation law reaches this figure.
+        cur = np.array([mz.A_Ha(zg, C.LOGSFR_PIV_DUST, r.col('A1_dust')[i],
+                                0., rr[i]) for i in idx])
         ax.fill_between(zg, np.percentile(cur, 16, axis=0),
                         np.percentile(cur, 84, axis=0), color=r.color, alpha=0.25, lw=0)
         ax.plot(zg, np.median(cur, axis=0), color=r.color, lw=1.9, label=r.label)
-        below = np.mean(dec[:, 1] + 0.2 < np.interp(dec[:, 0], zg, np.median(cur, axis=0)))
+        below = np.mean(dec[:, 1] + mz.CHABRIER_TO_SALPETER < np.interp(dec[:, 0], zg, np.median(cur, axis=0)))
         print(f'{r.label:28s} {100*below:.0f}% of decrement galaxies lie BELOW the '
               'threshold (no gradient in any dust parameter there)')
-    ax.scatter(dec[:, 0], dec[:, 1] + 0.2, s=18, c='0.35', zorder=3,
+    ax.scatter(dec[:, 0], dec[:, 1] + mz.CHABRIER_TO_SALPETER, s=18, c='0.35', zorder=3,
                label='decrement sample (Salpeter)')
     ax.set(xlabel='$z$', ylabel=r'$A_{{\rm H}\alpha}$ at $\log_{10}$SFR $=1$  [mag]',
            title='dust normalisation vs redshift')
@@ -894,21 +901,14 @@ def logL_OIII_obs(run, z, logsfr, rr, row=None):
     ratio fit beyond the redshifts it was fitted over would silently invent a
     trend.
     """
-    lp = line_pars(run, row)
-    R0 = mz.CASE_B_DECREMENT + lp['beta1'] * (z - C.Z_PIV)
-    r = mz.LAM_OIII_HA**(-lp['n_att'])
-    logLHa = mz.logLHa_logSFR(z, logsfr, lp['A1'], lp['q'], lp['r'],
-                              lp['dkappa'], lp['p_Ha'])
-    A = mz.A_Ha(z, logsfr, lp['A1'], lp['q'], lp['r'])
-    z_eval = float(np.clip(z, *mz.R3R2_ZRANGE))
-    # R3 now carries a QUADRATIC term in logSFR (see src/ratios.py: Sanders'
-    # R3(Z) is quadratic and R2(Z) is linear, so composing with a linear Z(SFR)
-    # curves R3 and leaves R2 straight). mz.r3_direct is the linear form, so
-    # the aq term is added here explicitly rather than silently dropped.
-    u = logsfr - C.LOGSFR_PIV_RATIO
-    logR3 = (mz.r3_direct(logsfr, z_eval, rr[RIX['a0']], rr[RIX['a1']],
-                          rr[RIX['a2']]) + rr[RIX['aq']] * u**2)
-    return logLHa - np.log10(R0) + logR3 - 0.4 * A * (r - 1.)
+    # ONE implementation, in src/forecast.py: the same closure the forecast
+    # evaluates, asked for the UNFROZEN dust because Appendix D exists to show
+    # that extrapolation. It applies the R3 SFR clip and the decrement freeze,
+    # which the copy that used to live here did not, and it passes aq INTO
+    # r3_direct instead of bolting the quadratic on afterwards.
+    th = th_of(run, z, row)
+    return (FC.make_logL_of(th, rr, freeze_z=None)('OIII', logsfr, z)
+            + FC.LOG_LSUN_ERG)
 
 
 def sigma_OIII(run, z, logsfr, rr, row=None):
@@ -932,12 +932,7 @@ def sigma_OIII(run, z, logsfr, rr, row=None):
     # fitted; the forecast freezes the dust redshift trend, and Appendix D
     # exists precisely to display the difference.
     th = th_of(run, z, row)
-    r = C.att_ratio('OIII', lp['n_att'])
-    xd = FC._x_dust(th, logsfr, z, freeze_z=None)
-    p_eff = FC._p_eff(th, 'OIII', rr, logsfr, xd)
-    dust = 0.4 * sd_A_trunc(xd, lp['sigma_A']) * r
-    sfr_term = lp['f_Ha'] * p_eff * a['sigma_MUV'] / 2.5
-    return np.sqrt(sfr_term**2 + rr[RIX['sigma_int_R3']]**2 + dust**2)
+    return FC.sigma_line_dex(th, 'OIII', rr, logsfr=logsfr, z=z, freeze_z=None)
 
 
 def phi_oiii(run, z1, z2, Lc, dL, rr, row=None):
@@ -953,8 +948,7 @@ def phi_oiii(run, z1, z2, Lc, dL, rr, row=None):
     for z, wz in zip(zk, wv):
         a = astro_at_z(run, z, row)
         t = tab(z)
-        fst = mz.fstar_z21(t['z'], t['Mh'], a, t['OmB_over_OmM'])
-        ls = np.log10(t['Mhdot'] * fst * mz.fduty_z21(t['z'], t['Mh']))
+        ls = mz.logSFR_from_tables_z21(t, a)
         mu = logL_OIII_obs(run, z, ls, rr, row)
         sg = sigma_OIII(run, z, ls, rr, row)
         g = 0.5 * (erf((mu - (Lc - dL / 2)) / (sg * np.sqrt(2)))
@@ -963,8 +957,25 @@ def phi_oiii(run, z1, z2, Lc, dL, rr, row=None):
     return m
 
 
+def _has_module(run, module):
+    """Is this likelihood module in the run's configuration at all?
+
+    Without this, a Halpha-only run reported the UV LF as FITTED -- it carries
+    lens_uvlf / jwst_uvlf / hst_uvlf, because Flags.__post_init__ normalises
+    them to True for a sector that has no UV data -- and its predicted UV LF
+    was drawn solid rather than dashed. The experiments list is the only honest
+    test. A run with no recorded flags falls back to "everything", which is what
+    the old behaviour was.
+    """
+    if not run.flags:
+        return True
+    return module in C.experiments(C.Flags(**run.flags))
+
+
 def _fitted(run, module, dset):
     """Was this dataset in that run's likelihood? Dotted curves mark predictions."""
+    if not _has_module(run, module):
+        return False
     f = run.flags
     if module == 'UVLF_JWST_ST_Z21':
         return dset == 1 or f.get('lens_uvlf', True)
@@ -1102,8 +1113,7 @@ def fig_half(runs, out=None, n_draw=60):
             # by upscattering, which is a property of sigma, not of L(SFR)
             lp, a = line_pars(r), astro_at_z(r, ze)
             t = tab(ze)
-            fst = mz.fstar_z21(t['z'], t['Mh'], a, t['OmB_over_OmM'])
-            ls = np.log10(t['Mhdot'] * fst * mz.fduty_z21(t['z'], t['Mh']))
+            ls = mz.logSFR_from_tables_z21(t, a)
             mu = mz.logLHa_logSFR(ze, ls, lp['A1'], lp['q'], lp['r'],
                                   lp['dkappa'], lp['p_Ha'])
             ax.axvline(mu.max(), color=r.color, ls='--', lw=0.9, alpha=0.7)
@@ -1123,7 +1133,7 @@ def fig_decrement(runs, out=None, n_draw=200):
     """Balmer decrement vs SFR. Most galaxies sit at Case B, which is why the
     dust parameters are bounds: there the likelihood has no gradient."""
     dec = np.loadtxt(f'{C.DATA_DIR}/sandles_decrement_data.txt')
-    z_d, ls_d, D_d, flag = dec[:, 0], dec[:, 1] + 0.2, dec[:, 4], dec[:, 5].astype(int)
+    z_d, ls_d, D_d, flag = dec[:, 0], dec[:, 1] + mz.CHABRIER_TO_SALPETER, dec[:, 4], dec[:, 5].astype(int)
     # the likelihood inflates digitization-flagged rows to a flat 20 per cent
     # and uses frac_err (also 0.2) otherwise, so the two branches coincide today;
     # written out so a change to frac_err shows up here rather than silently
@@ -1206,9 +1216,7 @@ def fig_xi_ion(runs, zs=(5., 7., 9.), out=None, n_draw=120, xi_obs=(25.4, 25.8),
             for i in r.sample(n_draw):
                 a = astro_at_z(r, z, r.chain[i])
                 lp = line_pars(r, r.chain[i])
-                fst = mz.fstar_z21(t['z'], t['Mh'], a, t['OmB_over_OmM'])
-                ls = np.log10(t['Mhdot'] * fst
-                              * mz.fduty_z21(t['z'], t['Mh']))[keep]
+                ls = mz.logSFR_from_tables_z21(t, a)[keep]
                 cur.append(_logxi(z, ls, lp))
             cur = np.array(cur)
             assert np.isfinite(cur).all(), (
@@ -1217,10 +1225,7 @@ def fig_xi_ion(runs, zs=(5., 7., 9.), out=None, n_draw=120, xi_obs=(25.4, 25.8),
             # the dust MUST cancel -- proved, not assumed
             _lp0 = line_pars(r)
             _a0 = astro_at_z(r, z)
-            _ls0 = np.log10(t['Mhdot']
-                            * mz.fstar_z21(t['z'], t['Mh'], _a0,
-                                           t['OmB_over_OmM'])
-                            * mz.fduty_z21(t['z'], t['Mh']))[keep]
+            _ls0 = mz.logSFR_from_tables_z21(t, _a0)[keep]
             assert np.allclose(_logxi(z, _ls0, _lp0, dust=True),
                                _logxi(z, _ls0, _lp0, dust=False),
                                rtol=0, atol=1e-12), (
@@ -1279,11 +1284,13 @@ def fig_xi_ion(runs, zs=(5., 7., 9.), out=None, n_draw=120, xi_obs=(25.4, 25.8),
 # 8. Appendix figures: coverage, priors, goodness of fit, degeneracies
 # ==========================================================================
 def sfr_of_MUV(MUV):
-    """Intrinsic M_UV -> log10 SFR, the model's own inverse."""
-    return (MAG_ZP_LOCAL - np.asarray(MUV)) / 2.5 + np.log10(C.KAPPA_UV)
+    """Intrinsic M_UV -> log10 SFR, the model's own inverse.
 
-
-MAG_ZP_LOCAL = 51.63
+    The forward relation is mz.muUV_z21; there is no inverse in model.py, so
+    it is written here -- but the zero point comes from config, not from a
+    local copy of 51.63.
+    """
+    return (C.MAG_ZP - np.asarray(MUV)) / 2.5 + np.log10(C.KAPPA_UV)
 
 
 def sfr_of_logL(run, logL, z=5.0, row=None):
@@ -1315,8 +1322,7 @@ def Mh_of_sfr(run, sfr, z=5.0, row=None):
     """
     a = astro_at_z(run, z, row)
     t = tab(z)
-    fst = mz.fstar_z21(t['z'], t['Mh'], a, t['OmB_over_OmM'])
-    s = np.log10(t['Mhdot'] * fst * mz.fduty_z21(t['z'], t['Mh']))
+    s = mz.logSFR_from_tables_z21(t, a)
     i = int(np.argmax(s))
     sm, Mm = s[:i + 1], t['Mh'][:i + 1]
     out = np.interp(np.atleast_1d(sfr), sm, Mm, left=Mm[0], right=np.nan)
@@ -1618,7 +1624,7 @@ def fig_goodness(runs, out=None):
                       ' '.join(C.experiments(C.Flags(**f)))),
             lens_uv=f.get('lens_uvlf', True), lens_ha=f.get('lens_half', True),
             has_ha='HaLF_JWST_Z21' in C.experiments(C.Flags(**f))))
-    common_uv = hst[hst[:, 0] < 8.5]
+    common_uv = hst[hst[:, 0] < C.HST_ZLE8_CUT]
     common_don = jw[jw[:, 7] == 1]
     # the blank-field HaLF is in every configuration too, and A.1 is partly
     # about the Halpha data -- leaving it out of the common subset would make
@@ -1728,9 +1734,15 @@ def fig_sigma_A_natt(runs, out=None):
     fig, ax = plt.subplots(figsize=(6.0, 4.8), constrained_layout=True)
 
     sg = np.linspace(0.02, 2.0, 200)
-    nn = np.linspace(0.25, 2.0, 200)
+    # the grid spans the WHOLE n_att prior box, from config, not a hand-set
+    # upper edge of 2.0 that truncated the prior this figure exists to show
+    _n_lo, _n_hi = C.DEC_PARS['n_att'][1], C.DEC_PARS['n_att'][2]
+    nn = np.linspace(_n_lo, _n_hi, 200)
     S, N = np.meshgrid(sg, nn)
-    cs = ax.contour(S, N, 0.4 * (LAM**N - 1.) * S,
+    # the SIGMA_A-FLAT limit of mz.sigma_logD_int, which is what a contour in
+    # the (sigma_A, n_att) plane can show: sd(A) -> sigma_A far above the
+    # switch-on, so a large x recovers 0.4 (LAM^n - 1) sigma_A exactly.
+    cs = ax.contour(S, N, mz.sigma_logD_int(1e3 * S, S, N),
                     levels=[0.02, 0.04, 0.06, 0.09, 0.15],
                     colors='0.6', linewidths=0.9, linestyles='--')
     ax.clabel(cs, fmt='%.2f', fontsize=7)
@@ -1754,12 +1766,12 @@ def fig_sigma_A_natt(runs, out=None):
              2.659 * (-2.156 + 1.509 * u - 0.198 * u**2 + 0.011 * u**3))
         return f + RV
     for RV, lab in ((4.05, 'Calzetti'), (16.4, 'AURORA greyest')):
-        n_eq = np.log(_k(0.48614, RV) / _k(0.65628, RV)) / np.log(0.65628 / 0.48614)
+        n_eq = np.log(_k(C.LAM['Hb'] * 1e-4, RV) / _k(C.LAM['Ha'] * 1e-4, RV)) / np.log(C.LAM['Ha'] / C.LAM['Hb'])
         ax.axhline(n_eq, color=C_REF, ls=':', lw=1.3)
         ax.text(1.97, n_eq + 0.03, f'$R_V$ = {RV:g} ({lab})', fontsize=8,
                 ha='right', color=C_REF)
     ax.set(xlabel=r'$\sigma_A$ [mag]', ylabel=r'$n_{\rm att}$',
-           xlim=(0., 2.0), ylim=(0.25, 2.0),
+           xlim=(0., 2.0), ylim=(_n_lo, _n_hi),
            title='dashed: constant intrinsic decrement scatter [dex]')
     ax.legend(fontsize=8.5, frameon=False, loc='upper right')
     if out:
@@ -1887,41 +1899,88 @@ def tab_posterior(runs, tex=None):
 def tab_chi2(runs, tex=None):
     """Per-dataset chi2 at each run's best fit, evaluated with the SAME forward
     model the likelihood uses (window rule, undusting, AP, sigma_MUV(z)).
+
     A starred entry means the dataset was NOT in that run's likelihood, so the
-    number is an out-of-sample prediction."""
+    number is an out-of-sample prediction. A dash means the run cannot predict
+    that dataset AT ALL: a UVLF-only fit has no dkappa, p_Ha, A1_dust or
+    sigma_A, so there is no Halpha luminosity function to evaluate. That case
+    used to raise `KeyError: dkappa neither sampled nor pinned` from Run.col,
+    which is the right error in the wrong place -- the table should say the row
+    is empty, not stop.
+
+    The reverse is fine and IS evaluated: a Halpha-only run pins the whole
+    backbone, so its UV LF is a genuine out-of-sample prediction and is starred.
+    """
     jw, hst, ha = uvlf_data('jwst'), uvlf_data('hst'), half_data()
-    out = {}
+    # the Halpha block needs the line sector; the UV block needs the backbone.
+    # Both are asked of the RUN rather than of its flags, because a pinned
+    # parameter is available to the model even though it was never sampled.
+    HA_PARS = ('dkappa', 'p_Ha', 'f_Ha', 'A1_dust', 'q_dust', 'sigma_A')
+    UV_PARS = ('alphastar', 'betastar', 'log10_epsstar', 'dlog10epsstardz',
+               'log10_Mc', 'sigma_MUV')
+    out, keys = {}, []
+
+    def _key(k):
+        if k not in keys:
+            keys.append(k)
+        return k
+
     for r in runs:
         row = r.best()
         rec = {}
-        for z in np.unique(hst[:, 0]):
-            s = hst[:, 0] == z
-            m = np.array([phi_uvlf(r, (z, z, z, 2), M, wd, row)[0]
-                          for M, wd in zip(hst[s, 1], hst[s, 2])])
-            rec[(f'HST z={z:g}', False)] = float(np.sum(((m - hst[s, 3]) / hst[s, 4])**2))
-        for dset, ze in sorted({(int(x[7]), x[0]) for x in jw}):
-            s = (jw[:, 7] == dset) & (jw[:, 0] == ze)
-            pred = not _fitted(r, 'UVLF_JWST_ST_Z21', dset)
-            c2 = sum(((float(phi_uvlf(r, (ze, q[1], q[2], dset), q[3], q[4], row)[0])
-                       - q[5]) / q[6])**2 for q in jw[s])
-            rec[(f'{DSET_UV[dset]} z={ze:g}', pred)] = float(c2)
-        for z1, z2, dset, ze in sorted({(x[1], x[2], int(x[7]), x[0]) for x in ha}):
-            s = (ha[:, 1] == z1) & (ha[:, 2] == z2) & (ha[:, 7] == dset)
-            pred = not _fitted(r, 'HaLF_JWST_Z21', dset)
-            c2 = sum((phi_half(r, z1, z2, q[3], q[4], row) - q[5])**2 / q[6]**2
-                     for q in ha[s])
-            rec[(f'{DSET_HA[dset]} z={ze:g}', pred)] = float(c2)
+        if all(r.has(p) for p in UV_PARS):
+            for z in np.unique(hst[:, 0]):
+                s = hst[:, 0] == z
+                m = np.array([phi_uvlf(r, (z, z, z, 2), M, wd, row)[0]
+                              for M, wd in zip(hst[s, 1], hst[s, 2])])
+                rec[_key(f'HST z={z:g}')] = (
+                    float(np.sum(((m - hst[s, 3]) / hst[s, 4])**2)),
+                    not _has_module(r, 'UVLF_HST_ST_Z21') and
+                    not _has_module(r, 'UVLF_HST_zle8_ST_Z21'))
+            for dset, ze in sorted({(int(x[7]), x[0]) for x in jw}):
+                s = (jw[:, 7] == dset) & (jw[:, 0] == ze)
+                pred = not _fitted(r, 'UVLF_JWST_ST_Z21', dset)
+                c2 = sum(((float(phi_uvlf(r, (ze, q[1], q[2], dset),
+                                          q[3], q[4], row)[0])
+                           - q[5]) / q[6])**2 for q in jw[s])
+                rec[_key(f'{DSET_UV[dset]} z={ze:g}')] = (float(c2), pred)
+        if all(r.has(p) for p in HA_PARS):
+            for z1, z2, dset, ze in sorted({(x[1], x[2], int(x[7]), x[0])
+                                            for x in ha}):
+                s = (ha[:, 1] == z1) & (ha[:, 2] == z2) & (ha[:, 7] == dset)
+                pred = not _fitted(r, 'HaLF_JWST_Z21', dset)
+                c2 = sum((phi_half(r, z1, z2, q[3], q[4], row) - q[5])**2
+                         / q[6]**2 for q in ha[s])
+                rec[_key(f'{DSET_HA[dset]} z={ze:g}')] = (float(c2), pred)
         out[r.tag] = rec
-    keys = list(out[runs[0].tag])
+
     print(f'{"dataset":26s}' + ''.join(f'{r.label[:16]:>18s}' for r in runs))
     for k in keys:
-        line = f'{k[0]:26s}'
+        line = f'{k:26s}'
         for r in runs:
-            v = out[r.tag].get(k, np.nan)
-            star = '*' if k[1] else ' '
-            line += f'{v:17.1f}{star}'
+            v = out[r.tag].get(k)
+            line += f'{"--":>17s} ' if v is None else f'{v[0]:17.1f}{"*" if v[1] else " "}'
         print(line)
-    print("\n* = dataset NOT in that run's likelihood -> out-of-sample prediction")
+    print("\n* = dataset NOT in that run's likelihood -> out-of-sample prediction"
+          "\n-- = the run carries no model for that dataset (no line sector)")
+
+    if tex:
+        with open(tex, 'w') as fh:
+            fh.write('\\begin{tabular}{l' + 'c' * len(runs) + '}\n\\hline\n')
+            fh.write('Dataset & ' + ' & '.join(r.label for r in runs)
+                     + ' \\\\\n\\hline\n')
+            for k in keys:
+                cells = []
+                for r in runs:
+                    v = out[r.tag].get(k)
+                    cells.append('--' if v is None
+                                 else (f'{v[0]:.1f}$^\\ast$' if v[1]
+                                       else f'{v[0]:.1f}'))
+                lab = re.sub(r'z=([0-9.]+)', r'$z=\1$',
+                             k.replace('+', '$+$'))
+                fh.write(lab + ' & ' + ' & '.join(cells) + ' \\\\\n')
+            fh.write('\\hline\n\\end{tabular}\n')
+        print(f'\n-> {tex}')
     return out
 
 
