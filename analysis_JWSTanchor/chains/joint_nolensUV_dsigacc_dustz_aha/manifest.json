@@ -1,12 +1,14 @@
 {
- "tag": "joint_nolensUV_dsigB8_dustz_aha",
+ "tag": "joint_nolensUV_dsigacc_dustz_aha",
  "flags": {
   "sector": "joint",
   "lens_uvlf": false,
   "lens_half": true,
   "dsig": true,
+  "sigma_z_model": "acc",
+  "sigma_acc_index": 1.0,
   "mcz": false,
-  "sigma_break": 8.0,
+  "sigma_break": 0.0,
   "aha_prior": true,
   "dkappa_prior": false,
   "dustz": true,
@@ -14,6 +16,7 @@
   "b1": true,
   "jwst_uvlf": true,
   "hst_uvlf": true,
+  "hst_zle8": false,
   "decrement": true,
   "fix_backbone": true,
   "backbone_from": "uvlf"
@@ -40,7 +43,7 @@
   "dlog10epsstardz",
   "log10_Mc",
   "sigma_MUV",
-  "dsigma_MUV_dz",
+  "sigma_acc",
   "dkappa",
   "p_Ha",
   "f_Ha",
@@ -94,10 +97,10 @@
    0.1,
    1
   ],
-  "dsigma_MUV_dz": [
+  "sigma_acc": [
+   0.3,
    0.0,
-   -0.3,
-   0.6,
+   3.0,
    0.05,
    1
   ],
@@ -174,9 +177,9 @@
   "n_s": 0.9660499,
   "tau_reio": 0.05430842
  },
- "git": "c333e91",
+ "git": "cbac5d7",
  "N": 200000,
  "n_chains": 4,
  "s_per_step_smoke": NaN,
- "module_hash": "2ac4609cccfe"
+ "module_hash": "a474e064a143"
 }

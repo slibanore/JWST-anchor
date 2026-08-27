@@ -47,9 +47,10 @@
  },
  "facts": {
   "z_dec_max": 6.9274,
-  "z_half_max": 6.3
+  "z_half_max": 6.3,
+  "z_uvlf_max": 12.5
  },
  "data_dir": "/mnt/DATA/coding/LIMhighz_JWST/data_jwst",
- "module_hash": "0028493d2222",
- "git": "e0152dc"
+ "module_hash": "5add77c796d6",
+ "git": "502f4fa"
 }
