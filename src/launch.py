@@ -104,28 +104,31 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
  
     for name in exp:
         if name.startswith('UVLF') or name == 'HaLF_JWST_Z21':
-            _set_attr(C.MP_LIK, name, 'use_dsigma_MUV_dz', _growth_on)
-            _set_attr(C.MP_LIK, name, 'use_mcz',
+            if not flags.gallumi:
+                _set_attr(C.MP_LIK, name, 'use_dsigma_MUV_dz', _growth_on)
+                _set_attr(C.MP_LIK, name, 'use_mcz',
                       flags.mcz or 'dlog10Mc_dz' in _fixed)
-            # repr(): the module reads a STRING. str() would write
-            #   name.sigma_z_model = acc
-            # which MontePython execs as a NameError, minutes into a launch.
-            _set_attr(C.MP_LIK, name, 'sigma_z_model',   repr(_mod))
-            _set_attr(C.MP_LIK, name, 'sigma_acc_index', flags.sigma_acc_index)
-            _set_attr(C.MP_LIK, name, 'acc_omegas',      C.ACC_OMEGAS)
-            # The last z_eff of the UV LF, from manifest_01.json. There is no
-            # literal here on purpose: a hardcoded 12.5 is exactly the drift
-            # data_fact exists to prevent.
-            _set_attr(C.MP_LIK, name, 'z_sigma_freeze',  C.z_uvlf_max())
-            # z_piv_sigma and sigma_break belong in THIS branch, not the UVLF
-            # one: the HaLF module reads them too. They were once written only
-            # for the UVLF modules, so a pinned Halpha run evaluated the
-            # inherited slope linearly from z = 5 instead of one-sided above 8.
-            _set_attr(C.MP_LIK, name, 'z_piv_sigma', C.Z_PIV)
-            _set_attr(C.MP_LIK, name, 'sigma_break', _brk)
+                # repr(): the module reads a STRING. str() would write
+                #   name.sigma_z_model = acc
+                # which MontePython execs as a NameError, minutes into a launch.
+                _set_attr(C.MP_LIK, name, 'sigma_z_model',   repr(_mod))
+                _set_attr(C.MP_LIK, name, 'sigma_acc_index', flags.sigma_acc_index)
+                _set_attr(C.MP_LIK, name, 'acc_omegas',      C.ACC_OMEGAS)
+                # The last z_eff of the UV LF, from manifest_01.json. There is no
+                # literal here on purpose: a hardcoded 12.5 is exactly the drift
+                # data_fact exists to prevent.
+                _set_attr(C.MP_LIK, name, 'z_sigma_freeze',  C.z_uvlf_max())
+                # z_piv_sigma and sigma_break belong in THIS branch, not the UVLF
+                # one: the HaLF module reads them too. They were once written only
+                # for the UVLF modules, so a pinned Halpha run evaluated the
+                # inherited slope linearly from z = 5 instead of one-sided above 8.
+                _set_attr(C.MP_LIK, name, 'z_piv_sigma', C.Z_PIV)
+                _set_attr(C.MP_LIK, name, 'sigma_break', _brk)
+                _set_attr(C.MP_LIK, name, 'sfe_z_piv', C.SFE_Z_PIV)
 
         if name.startswith('UVLF'):
-            _set_attr(C.MP_LIK, name, 'use_dustz', flags.dustz)
+            if not flags.gallumi:
+                _set_attr(C.MP_LIK, name, 'use_dustz', flags.dustz)
         if name in ids:
             _set_attr(C.MP_LIK, name, 'dataset_ids', ids[name])
         # Error floors, written from config rather than left to the committed
@@ -135,7 +138,8 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
         # modules that DECLARE these get them -- the HST modules have no lensed
         # rows -- because _set_attr asserts the attribute already exists.
         if name.startswith('UVLF') or name == 'HaLF_JWST_Z21':
-            _set_attr(C.MP_LIK, name, 'minError', C.MIN_ERROR)
+            if not flags.gallumi:
+                _set_attr(C.MP_LIK, name, 'minError', C.MIN_ERROR)
         if name in C.LENSED_IDS:
             _set_attr(C.MP_LIK, name, 'minError_lensed', C.MIN_ERROR_LENSED)
             _set_attr(C.MP_LIK, name, 'lensed_ids', C.LENSED_IDS[name])
@@ -231,9 +235,16 @@ def write_inputs(flags: C.Flags, tag: str, seed_from=None,
     # write_param_file emits BACKBONE_PARS automatically, but an inherited
     # dsigma_MUV_dz (or dlog10Mc_dz) is in neither BACKBONE_PARS nor varying(),
     # so without this it is never declared and _pin_fixed has nothing to pin.
+
+    # GALLUMI replaces the backbone parametrisation wholesale, and three of its
+    # names (alphastar, betastar, sigma_MUV) collide with BACKBONE_PARS under
+    # DIFFERENT boxes. Suppress the automatic ASTRO block and pass the whole
+    # declared set through extra_pars, so varying() alone dimensions the
+    # .param, the covmat and the bestfit -- design rule 3.
     mt.write_param_file(param, case='astro', experiments=C.experiments(flags),
+                        astro_pars={} if flags.gallumi else None,
                         extra_pars={k: v for k, v in {**fix, **var}.items()
-                                    if k not in C.BACKBONE_PARS})
+                                    if flags.gallumi or k not in C.BACKBONE_PARS})
     if fix:
         src_tag = flags.backbone_from
         d0, c0 = load(src_tag, allow_archive=True)

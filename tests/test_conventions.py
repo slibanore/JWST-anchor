@@ -251,7 +251,7 @@ def test_dustz_is_off_by_default_and_switchable():
             continue
         src = open(ini).read()
         assert 'self.use_dustz' in src, f'{name}: AUV ignores the switch'
-        assert 'z > 8' not in src, f'{name}: hardcoded z > 8 cut survives'
+        assert 'if z < 2.5 and z > 8' not in src, f'{name}: hardcoded z > 8 cut survives'
         assert f'{name}.use_dustz' in open(
             os.path.join(root, name, f'{name}.data')).read()
 

@@ -112,7 +112,7 @@ HST_ZLE8_CUT = 8.5
 Z_PIV = 5.0
 LOGSFR_PIV_HA = 0.2       # Halpha sector: median logSFR of the HaLF sample
 LOGSFR_PIV_RATIO = 0.6    # Z-SFR and direct R3/R2 sectors: median of their sample
-SFE_Z_PIV = 8.0           # star-formation-efficiency redshift pivot (fixed)
+SFE_Z_PIV = 5.0           # star-formation-efficiency redshift pivot (fixed)
 
 CASE_B_DECREMENT = 2.86   # intrinsic Ha/Hb, Case B, Te = 1e4 K -- FIXED, not fitted
 KAPPA_UV = 1.15e-28       # Madau & Dickinson, Salpeter
@@ -357,9 +357,7 @@ class Flags:
     #   The beta tabulation (Bouwens+14) ends at z = 8, so with dustz = False the
     #   data are undusted below z = 8 and NOT above it, while the model predicts
     #   intrinsic M_UV throughout -- a discontinuity that lands on the JWST-era
-    #   bins. dustz = True continues the SAME relation with the blueing rate
-    #   measured in its last interval. It is not a new dataset and adds no
-    #   parameter; see the AUV docstring in the UVLF modules.
+    #   bins. dustz = True sets beta(z>8) = beta(z=8).
     rdust: bool = True            # alpha2: redshift trend of A_Ha
     b1: bool = True            # beta1: redshift trend of the intrinsic decrement
     jwst_uvlf: bool = True     # include the JWST-era UVLF
@@ -379,6 +377,7 @@ class Flags:
     #   under-predicts Donnan at z = 11-12.5 by a factor 7-14, while
     #   over-predicting z = 9 at the bright end. A JWST-only fit tests whether
     #   that slope is being set by the HST block.
+    gallumi: bool = False # run the original GALLUMI UVLF_HST_ST_model1 
     decrement: bool = True     # halpha sector: include the Balmer decrement
     fix_backbone: bool = True  # halpha sector: hold SFR(Mh,z) at the UVLF posterior
     backbone_from: str = 'uvlf'  # tag supplying those fixed values
@@ -397,6 +396,31 @@ class Flags:
                          fix_backbone=True, backbone_from='uvlf')
         if self.jwst_uvlf:
             force['hst_zle8'] = False   # the zle8 module is used regardless
+
+        # GALLUMI IS A DIFFERENT MODEL, NOT AN OPTION ON THIS ONE. It replaces
+        # the backbone wholesale (epsilonstar_slope/icept, Mc_slope/icept in
+        # place of log10_epsstar/dlog10epsstardz/log10_Mc), so it is defined
+        # only against the HST UV LF the original was fitted to. ASSERTED, not
+        # normalised: everything else in this block is a flag that CANNOT
+        # affect the run, whereas these change it, and forcing them silently
+        # would hide a configuration mistake.
+        if self.gallumi:
+            assert self.sector == 'uvlf', \
+                f'gallumi needs sector=uvlf, not {self.sector!r}'
+            assert self.hst_uvlf and not self.jwst_uvlf, (
+                'gallumi is the HST-only module: hst_uvlf=True, jwst_uvlf=False '
+                f'(got {self.hst_uvlf}, {self.jwst_uvlf})')
+            assert not self.hst_zle8, (
+                'gallumi with hst_zle8 selects UVLF_HST_zle8_ST_Z21 and would '
+                'run the Z21 model with the GALLUMI parameter vector')
+            assert not (self.dsig or self.mcz), (
+                'the GALLUMI parametrisation has no sigma(z) or Mc(z) '
+                'parameter: use_nuisance would name one varying() does not '
+                'declare, and install() refuses that')
+            # install() does not write use_dustz for this module, so the flag
+            # is inert here and must not reach the tag.
+            force['dustz'] = False
+
         if not self.jwst_uvlf:
             # The lensed UV LF rows (Bouwens+22 HFF, GLIMPSE) live ONLY in the
             # JWST-era file, so without it lens_uvlf selects nothing: an
@@ -479,6 +503,7 @@ def make_tag(f: Flags) -> str:
     if f.sector in ('uvlf', 'joint'):
         parts += ['hstonly'] if not f.jwst_uvlf else []
         parts += ['zle8'] if f.hst_zle8 else []
+        parts += ['gallumiMOD'] if f.gallumi else []
         parts += ['nohst'] if not f.hst_uvlf else []
         parts += [] if f.lens_uvlf else ['nolensUV']
         parts += growth_token(f)
@@ -524,7 +549,8 @@ def experiments(f: Flags) -> list:
             # the zle8 module cuts at z < 8.5 so the two blocks do not overlap;
             # with no JWST block the full-z HST module is used instead, UNLESS
             # hst_zle8 asks for the cut explicitly (a genuine z <= 8 fit)
-            exp += (['UVLF_HST_zle8_ST_Z21'] if (f.jwst_uvlf or f.hst_zle8)
+            exp += (['UVLF_HST_ST_model1'] if f.gallumi
+                    else ['UVLF_HST_zle8_ST_Z21'] if (f.jwst_uvlf or f.hst_zle8)
                     else ['UVLF_HST_ST_Z21'])
         if f.jwst_uvlf:
             exp += ['UVLF_JWST_ST_Z21']
@@ -542,12 +568,29 @@ def experiments(f: Flags) -> list:
 # dimensioned correctly.
 BACKBONE_PARS = {
     'alphastar':       (0.53, 0.0, 3.0, 0.1, 1),
-    'betastar':        (-3.3, -6.0, 0.0, 0.2, 1),
+    'betastar':        (-0.5, -2.0, 0.0, 0.2, 1),
     'log10_epsstar':   (-1.0, -4.0, 1.0, 0.1, 1),
     'dlog10epsstardz': (-0.05, -0.5, 0.5, 0.02, 1),
     'log10_Mc':        (12.0, 7.0, 15.0, 0.2, 1),
     'sigma_MUV':       (0.75, 0.001, 3.0, 0.1, 1),
 }
+
+# The ORIGINAL GALLUMI UVLF_HST_ST_model1 vector. Module level, next to
+# BACKBONE_PARS, for the reason stated at the top of this section: a parameter
+# table buried inside a branch of varying() is a second definition, and
+# chains.summarize() reads the prior RANGES back out of varying() to score edge
+# occupancy. Note alphastar and betastar carry the opposite sign convention and
+# a different box from BACKBONE_PARS -- that collision is why the .param file
+# must not also emit the Z21 block.
+GALLUMI_PARS = {
+    'alphastar':          (-6.499906e-01, -3.0,  0.0, 0.2, 1),
+    'betastar':           ( 5.830253e-01,  0.0,  3.0, 0.1, 1),
+    'epsilonstar_slope':  (-1.250277e+00, -3.0,  3.0, 0.1, 1),
+    'epsilonstar_icept':  (-2.065852e+00, -3.0,  3.0, 0.1, 1),
+    'Mc_slope':           ( 1.241402e+00, -3.0,  3.0, 0.1, 1),
+    'Mc_icept':           ( 1.191313e+01,  7.0, 15.0, 0.5, 1),
+    'sigma_MUV':          ( 1.149963e-02, 0.001, 3.0, 0.1, 1),
+    }
 # Lower edge widened from -0.1 (2026-08-20). The old bound was BINDING -- 33 per
 # cent of the uvlf_dsig posterior sat against it -- and redundant: the
 # likelihood's sigma_MUV_floor = 0.05 already guarantees sigma_MUV(z) > 0, so
@@ -733,10 +776,12 @@ DKAPPA_PRIOR = (0.0, 0.3)          # (mean, sigma) on dkappa, in dex
 LIK_NUISANCE = {
     'UVLF_HST_ST_Z21':      ['alphastar', 'betastar', 'log10_epsstar',
                              'dlog10epsstardz', 'log10_Mc', 'sigma_MUV'],
+    'UVLF_HST_ST_model1':    ['alphastar', 'betastar', 'epsilonstar_slope', 
+                              'epsilonstar_icept', 'Mc_slope', 'Mc_icept', 'sigma_MUV'],
     'UVLF_HST_zle8_ST_Z21': ['alphastar', 'betastar', 'log10_epsstar',
                              'dlog10epsstardz', 'log10_Mc', 'sigma_MUV'],
     'UVLF_JWST_ST_Z21':     ['alphastar', 'betastar', 'log10_epsstar',
-                             'dlog10epsstardz', 'log10_Mc', 'sigma_MUV'],
+                             'dlog10epsstardz','log10_Mc', 'sigma_MUV'],
     'HaLF_JWST_Z21':        ['alphastar', 'betastar', 'log10_epsstar',
                              'dlog10epsstardz', 'log10_Mc', 'sigma_MUV',
                              'dkappa', 'p_Ha', 'f_Ha', 'A1_dust', 'q_dust', 'sigma_A'],
@@ -788,6 +833,9 @@ def varying(f: Flags) -> dict:
     """The sampled parameter dict for a configuration -- the SINGLE source used
     to write the .param file AND to build the proposal covmat, so the two can
     never disagree."""
+    if f.gallumi:
+        return dict(GALLUMI_PARS)
+    
     p = {} if backbone_is_fixed(f) else dict(BACKBONE_PARS)
     if not backbone_is_fixed(f):
         if f.dsig:

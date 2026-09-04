@@ -144,7 +144,7 @@ def setup(base, run_name, notebook, target_hours=20.0, n_chains=4):
 # 1. Param-file generation (the two cases)
 # ==================================================================================
 def write_param_file(path, case, experiments, cosmo_fix=None, over_sampling='auto',
-                     z_max_pk=14., astro_start=None,
+                     z_max_pk=14., astro_start=None, astro_pars=None,
                      extra_pars=None, extra_start=None):         
     """
     case='astro': cosmo params written with sigma=0 (FIXED, still passed to CLASS);
@@ -159,6 +159,12 @@ def write_param_file(path, case, experiments, cosmo_fix=None, over_sampling='aut
                   units of 0.01, matching the param-file scale convention).
     astro_start : optional {name: value} overriding astro start values (e.g. from a
                   previous run's bestfit).
+    astro_pars  : optional {name: (v0, lo, hi, sigma, scale)} REPLACING the
+                  automatic ASTRO_PARS block. Pass {} for a run whose backbone
+                  is a DIFFERENT parametrisation (the GALLUMI module), so that
+                  config.varying() alone decides the parameter vector. Writing
+                  ASTRO_PARS as well declares alphastar and betastar with the
+                  Z21 boxes, which the GALLUMI start values lie outside of.                  
     extra_pars  : optional {name: (v0, lo, hi, sigma, scale)} of ADDITIONAL varying
                   nuisance parameters written after the ASTRO block (e.g. HA_DEC_PARS).
     extra_start : optional {name: value} start overrides for extra_pars.
@@ -179,7 +185,7 @@ def write_param_file(path, case, experiments, cosmo_fix=None, over_sampling='aut
     L.append("")
 
     starts = dict(astro_start or {})
-    for name, (v0, lo, hi, sig, scale) in ASTRO_PARS.items():
+    for name, (v0, lo, hi, sig, scale) in (ASTRO_PARS if astro_pars is None else astro_pars).items():
         v = starts.get(name, v0)
         L.append(f"data.parameters['{name}'] = [{v}, {lo}, {hi}, {sig}, {scale}, 'nuisance']")
     if 'Pantheon' in experiments:
@@ -316,8 +322,18 @@ def smoke_test(P, param, bestfit, covmat, N=300, f=0.5, omp='1', update=50, supe
     elapsed = time.time() - t0
     files = sorted(glob.glob(f'{smoke}/*__*.txt'))
     if r.returncode != 0 or not files:
-        print(r.stdout[-1200:]); print(r.stderr[-1200:])
-        raise RuntimeError('smoke test failed -- fix before launching anything')
+        # IN THE EXCEPTION, not a print. launch.rate() and launch.run() both
+        # call this inside contextlib.redirect_stdout(io.StringIO()), so a
+        # printed diagnostic is discarded and the caller sees a bare
+        # RuntimeError with no MontePython output at all. An exception message
+        # survives the redirect; a print does not.
+        raise RuntimeError(
+            'smoke test failed -- fix before launching anything\n'
+            f'  returncode {r.returncode}, {len(files)} chain files\n'
+            f'  cwd: {P["MP_DIR"]}\n'
+            f'  cmd: {" ".join(_mp_cmd(param, bestfit, covmat, f))}\n'
+            '--- stdout (tail) ---\n' + r.stdout[-4000:] +
+            '\n--- stderr (tail) ---\n' + r.stderr[-4000:])
     s_per_step = elapsed / N
     n_sugg = int(P['TARGET_HOURS'] * 3600. / s_per_step)
     acc = _acceptance(files[0])
