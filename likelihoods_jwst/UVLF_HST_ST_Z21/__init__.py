@@ -41,11 +41,7 @@ class UVLF_HST_ST_Z21(Likelihood):
         )
         self.betainterp = PchipInterpolator(betadata[0], betadata[1])
         self.dbetadMUVinterp = PchipInterpolator(betadata[0], betadata[2])
-        # beta tabulation range and its blueing rate, both READ FROM THE FILE
-        # so the extrapolation cannot drift from the data it continues.
         self.zmax_beta = float(betadata[0][-1])
-        self.dbeta_dz = float((betadata[1][-1] - betadata[1][-2])
-                              / (betadata[0][-1] - betadata[0][-2]))
 
         dust_corr, bin_corr, LF_corr = [], [], []
         for item in self.UVLF_HST:
@@ -81,33 +77,19 @@ class UVLF_HST_ST_Z21(Likelihood):
 
         The beta tabulation (Bouwens+14 Table 3) ends at z = 8. Two treatments:
 
-        use_dustz = False  no correction above z = 8. This was the default while
-            the fit stopped at z ~ 8; with JWST-era data to z = 12.5 it makes the
-            treatment DISCONTINUOUS -- the model predicts intrinsic M_UV and is
-            compared against undusted data below the cut and attenuated data
-            above it.
+        use_dustz = False  no correction above z = 8. With JWST-era data to z = 12.5 
+            it makes the treatment DISCONTINUOUS -- the model predicts intrinsic M_UV and is
+            compared against undusted data below the cut and attenuated data above it.
 
-        use_dustz = True   extrapolate the SAME relation. beta(-19.5) continues
-            with the slope measured in the last tabulated interval, and
-            dbeta/dMUV is held at its z = 8 value (the tabulated values show no
-            trend: -0.20, -0.11, -0.14, -0.20, -0.20, -0.15). Both are read from
-            the data file, not hardcoded.
+        use_dustz = True   set beta(z > 8) = beta(z=8) as in https://arxiv.org/abs/2207.14808 
 
-        The extrapolation is not tuned to the residuals: the blueing rate comes
-        from z <= 8 data alone. Because bright galaxies are reddest, they blue
-        fastest and cross the A_UV = 0 threshold (beta = -2.303) first, so the
-        correction is ~0.7 mag at the z = 9 bright end and fades with redshift.
-        At M_UV = -19.5 it gives beta = -2.21 to -2.49 over z = 9-12.5, which
-        brackets the median beta = -2.2 measured for JADES z ~ 9-12 dropouts --
-        an independent check, not an input.
         """
         if z < 2.5:
             return 0.0
         if z > self.zmax_beta:
             if not self.use_dustz:
                 return 0.0
-            beta = self.betaAverage(self.zmax_beta, MUV) \
-                + self.dbeta_dz * (z - self.zmax_beta)
+            beta = self.betaAverage(self.zmax_beta, MUV) 
         else:
             beta = self.betaAverage(z, MUV)
         sigmabeta = 0.34
@@ -166,13 +148,13 @@ class UVLF_HST_ST_Z21(Likelihood):
         per-mass MUV_from_Mh loop; with Q gone nothing here touches CLASS."""
         q = lambda n: (data.mcmc_parameters[n]['current']
                        * data.mcmc_parameters[n]['scale'])
-        eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz') * (z - 8.0))
+        eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz') * (z - self.sfe_z_piv))
         # Mc(z) = Mc * 10^(dlog10Mc_dz (z - 8)), switchable. use_mcz = False
         # reproduces the constant-Mc (zeus21) model EXACTLY. Freed because a
         # fixed knee cannot follow the observed UV LF: Donnan+24's own DPL fits
         # need M* to brighten by 1.12 mag from z = 9 to 12.5 while phi* falls
         # 24x, so a constant-Mc model must under-predict at z >= 11.
-        Mc = pow(10., q('log10_Mc') + (q('dlog10Mc_dz') * (z - 8.0)
+        Mc = pow(10., q('log10_Mc') + (q('dlog10Mc_dz') * (z - self.sfe_z_piv)
                                        if self.use_mcz else 0.0))
         fstar = (cosmo.Omega_b() / cosmo.Omega_m()) * np.clip(
             2.0 * eps / (pow(Mh / Mc, -q('alphastar')) + pow(Mh / Mc, -q('betastar'))),

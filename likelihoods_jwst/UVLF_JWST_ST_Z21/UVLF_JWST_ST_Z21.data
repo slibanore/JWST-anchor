@@ -25,8 +25,8 @@ UVLF_JWST_ST_Z21.minError = 0.20
 UVLF_JWST_ST_Z21.minError_lensed = 0.30
 UVLF_JWST_ST_Z21.lensed_ids = [2, 3]
 
-# extrapolate the beta tabulation above z = 8 to undust the
-# JWST-era data; rewritten at launch from config.Flags
+# if True, above z = 8 undust data with beta(z>8) = beta(z=8) https://arxiv.org/abs/2207.14808
+# if False, no dust correction at z > 8
 UVLF_JWST_ST_Z21.use_dustz = False
 
 UVLF_JWST_ST_Z21.use_mcz = False
@@ -35,6 +35,7 @@ UVLF_JWST_ST_Z21.use_dsigma_MUV_dz = False
 # 0 = linear sigma(z) about z_piv_sigma; > 0 = one-sided above
 # that redshift. Rewritten at launch from config.Flags.
 UVLF_JWST_ST_Z21.sigma_break = 0.0
+UVLF_JWST_ST_Z21.sfe_z_piv = 5.
 
 UVLF_JWST_ST_Z21.z_piv_sigma = 5.0
 UVLF_JWST_ST_Z21.sigma_MUV_floor = 0.05

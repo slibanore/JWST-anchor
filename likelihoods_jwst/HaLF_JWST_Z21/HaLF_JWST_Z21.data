@@ -38,6 +38,7 @@ HaLF_JWST_Z21.use_dsigma_MUV_dz = False
 # 0 = linear sigma(z) about z_piv_sigma; > 0 = one-sided above
 # that redshift. Rewritten at launch from config.Flags.
 HaLF_JWST_Z21.sigma_break = 0.0
+HaLF_JWST_Z21.sfe_z_piv = 5.
 
 HaLF_JWST_Z21.z_piv_sigma = 5.0
 HaLF_JWST_Z21.sigma_MUV_floor = 0.05

@@ -137,13 +137,13 @@ class HaLF_JWST_Z21(Likelihood):
         per-mass MUV_from_Mh loop; with Q gone nothing here touches CLASS."""
         q = lambda n: (data.mcmc_parameters[n]['current']
                        * data.mcmc_parameters[n]['scale'])
-        eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz') * (z - 8.0))
+        eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz') * (z - self.sfe_z_piv))
         # Mc(z) = Mc * 10^(dlog10Mc_dz (z - 8)), switchable. use_mcz = False
         # reproduces the constant-Mc (zeus21) model EXACTLY. Freed because a
         # fixed knee cannot follow the observed UV LF: Donnan+24's own DPL fits
         # need M* to brighten by 1.12 mag from z = 9 to 12.5 while phi* falls
         # 24x, so a constant-Mc model must under-predict at z >= 11.
-        Mc = pow(10., q('log10_Mc') + (q('dlog10Mc_dz') * (z - 8.0)
+        Mc = pow(10., q('log10_Mc') + (q('dlog10Mc_dz') * (z - self.sfe_z_piv)
                                        if self.use_mcz else 0.0))
         fstar = (cosmo.Omega_b() / cosmo.Omega_m()) * np.clip(
             2.0 * eps / (pow(Mh / Mc, -q('alphastar')) + pow(Mh / Mc, -q('betastar'))),
@@ -176,13 +176,13 @@ class HaLF_JWST_Z21(Likelihood):
         same formulas as MUV_of_Mh_vec in the UVLF_*_Z21 modules."""
         q = lambda n: (data.mcmc_parameters[n]['current']
                        * data.mcmc_parameters[n]['scale'])
-        eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz') * (z - 8.0))
+        eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz') * (z - self.sfe_z_piv))
         # Mc(z) = Mc * 10^(dlog10Mc_dz (z - 8)), switchable. use_mcz = False
         # reproduces the constant-Mc (zeus21) model EXACTLY. Freed because a
         # fixed knee cannot follow the observed UV LF: Donnan+24's own DPL fits
         # need M* to brighten by 1.12 mag from z = 9 to 12.5 while phi* falls
         # 24x, so a constant-Mc model must under-predict at z >= 11.
-        Mc = pow(10., q('log10_Mc') + (q('dlog10Mc_dz') * (z - 8.0)
+        Mc = pow(10., q('log10_Mc') + (q('dlog10Mc_dz') * (z - self.sfe_z_piv)
                                        if self.use_mcz else 0.0))
         fstar = (cosmo.Omega_b() / cosmo.Omega_m()) * np.clip(
             2.0 * eps / (pow(Mh / Mc, -q('alphastar')) + pow(Mh / Mc, -q('betastar'))),

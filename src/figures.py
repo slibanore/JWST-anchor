@@ -531,17 +531,15 @@ def AUV(z, MUV, dustz=False):
     """Overzier+11 undusting, identical to the UVLF likelihood.
 
     dustz=False reproduces the legacy behaviour (no correction above the beta
-    tabulation's z = 8 endpoint). dustz=True continues the SAME relation with
-    the blueing rate measured in its last interval -- see the AUV docstring in
+    tabulation's z = 8 endpoint). dustz=True sets beta(z>8) = beta(z=8) -- see the AUV docstring in
     the likelihood modules. Both the endpoint and the rate are read from the
     data file, so this cannot drift from what the MCMC used.
     """
     global _BETA
     if _BETA is None:
         b = np.loadtxt(f'{C.MP_DIR}/data/UVLF/Beta_parameters.txt', unpack=True)
-        _BETA = (PchipInterpolator(b[0], b[1]), PchipInterpolator(b[0], b[2]),
-                 float(b[0][-1]), float((b[1][-1] - b[1][-2]) / (b[0][-1] - b[0][-2])))
-    bi, dbi, zmax, dbdz = _BETA
+        _BETA = (PchipInterpolator(b[0], b[1]), PchipInterpolator(b[0], b[2]))
+    bi, dbi, zmax = _BETA
 
     def _beta(zz):
         if MUV < -19.5:
@@ -553,7 +551,7 @@ def AUV(z, MUV, dustz=False):
     if z > zmax:
         if not dustz:
             return 0.0
-        beta = float(_beta(zmax)) + dbdz * (z - zmax)
+        beta = float(_beta(zmax)) 
     else:
         beta = float(_beta(z))
     # IDENTICAL to the three UVLF likelihood modules, down to the naming of
@@ -1933,10 +1931,18 @@ def tab_chi2(runs, tex=None):
                 s = hst[:, 0] == z
                 m = np.array([phi_uvlf(r, (z, z, z, 2), M, wd, row)[0]
                               for M, wd in zip(hst[s, 1], hst[s, 2])])
+                # OUT-OF-SAMPLE has two ways of happening for the HST rows,
+                # and the second is easy to miss: a run may carry no HST module
+                # at all, OR it may carry the z<8.5 one, which never sees the
+                # z = 9 and 10 bins. Those ten rows are then a prediction --
+                # and for the baseline they are the single largest residual in
+                # the whole comparison, so mislabelling them as fitted would
+                # hide exactly the thing worth reporting.
+                _hst_all = _has_module(r, 'UVLF_HST_ST_Z21')
+                _hst_cut = _has_module(r, 'UVLF_HST_zle8_ST_Z21')
+                pred_hst = not (_hst_all or (_hst_cut and z < C.HST_ZLE8_CUT))
                 rec[_key(f'HST z={z:g}')] = (
-                    float(np.sum(((m - hst[s, 3]) / hst[s, 4])**2)),
-                    not _has_module(r, 'UVLF_HST_ST_Z21') and
-                    not _has_module(r, 'UVLF_HST_zle8_ST_Z21'))
+                    float(np.sum(((m - hst[s, 3]) / hst[s, 4])**2)), pred_hst)
             for dset, ze in sorted({(int(x[7]), x[0]) for x in jw}):
                 s = (jw[:, 7] == dset) & (jw[:, 0] == ze)
                 pred = not _fitted(r, 'UVLF_JWST_ST_Z21', dset)
