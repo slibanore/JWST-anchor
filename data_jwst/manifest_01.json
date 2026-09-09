@@ -41,7 +41,7 @@
    "desc": "Tsujita+25 decrements (JWST NIRSpec IFU, COSMOS)"
   },
   "decrement_sandles_tsujita.txt": {
-   "rows": 69,
+   "rows": 68,
    "desc": "likelihood input: Sandles+24 + Tsujita+25 decrements"
   },
   "ratios_nakajima23.csv": {
@@ -59,6 +59,6 @@
   "z_uvlf_max": 12.5
  },
  "data_dir": "/mnt/DATA/coding/LIMhighz_JWST/data_jwst",
- "module_hash": "3b275d42b649",
- "git": "b2f47fc"
+ "module_hash": "cba2b631a085",
+ "git": "eb12b68"
 }

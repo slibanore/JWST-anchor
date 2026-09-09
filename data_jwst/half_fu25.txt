@@ -6,8 +6,11 @@
 # forward-models attenuation. Both papers assume (H0,Om)=(70,0.3) = the
 # fiducial, so no data-level cosmology conversion; AP is applied at run
 # time. Cosmic variance IS inside the published errors -> sigma_CV = 0 in
-# the chi^2. NO 20 per cent error floor (decision 2026-07-05). All z bins
-# are top-hats: evaluate the model as a dV/dz-weighted average over
+# the chi^2. The MINIMUM fractional error on Phi is NOT applied here: the
+# likelihood applies it, 20 per cent blank-field and 30 per cent lensed.
+# All z bins
+# are grism top-hats, so the selection is uniform in z across the band:
+# evaluate the model as a dV/dz-weighted average over
 # [z_min, z_max] (2-node GL for dz<=1.01, else 3). dlogL is the FULL bin
 # width and is non-uniform. Halpha fluxes are [NII]-free in both datasets.
 # z_eff  z_min  z_max  logL  dlogL  Phi[Mpc^-3 dex^-1]  sigma_Phi
