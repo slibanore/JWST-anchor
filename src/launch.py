@@ -168,9 +168,14 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
             _set_attr(C.MP_LIK, name, 'dkappa_prior_mean', C.DKAPPA_PRIOR[0])
             _set_attr(C.MP_LIK, name, 'dkappa_prior_sigma', C.DKAPPA_PRIOR[1])
         if name == 'BalmerDec_JWST_Z21':
+            # One file or the other, never both: the two have an identical
+            # 6-column layout, so the module is unchanged and the flag alone
+            # decides which rows it reads.
             _set_attr(C.MP_LIK, name, 'data_file',
-                      repr(f'{C.DATA_DIR}/sandles_decrement_data.txt'))
-
+                      repr(f'{C.DATA_DIR}/decrement_sandles_tsujita.txt'
+                           if flags.dec_tsujita
+                           else f'{C.DATA_DIR}/sandles_decrement_data.txt'))
+            
         nu = C.use_nuisance(flags, name)
         extra = [p for p in nu if p not in var]
         assert not extra, (f'{name}: use_nuisance names {extra}, which the '

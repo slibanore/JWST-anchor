@@ -6,7 +6,10 @@ PHYSICALLY IDENTICAL to the certified v5 BalmerDec_JWST: cosmology-free by
 construction (model evaluated at each galaxy's OBSERVED (logSFR, z), never
 through SFR(Mh, z)); dkappa and p_Ha cancel exactly in the line ratio; beta0
 fixed at CASE_B_DECREMENT = 2.86; per-row error inflation by digitization flag
-(flag==0 -> nominal frac_err, flag!=0 -> flat 20%); log-D Gaussian WITH the
+(flag==0 -> nominal frac_err, flag!=0 -> flat 20%), OVERRIDDEN row by row from
+column 6 when use_row_sigma is set and that column is > 0 -- which is how an
+input that publishes real per-object errors (Tsujita+25) is read without
+changing anything for one that does not (Sandles+24); log-D Gaussian WITH the
 normalization term; Gaussian prior on n_att inside the likelihood.
 
 ONLY packaging changed for the Z21 pipeline: SELF-CONTAINED -- the Ha-dust
@@ -103,6 +106,31 @@ class BalmerDec_JWST_Z21(Likelihood):
         flag = dec[:, 5].astype(int)
         frac_err_row = np.where(flag == 0, self.frac_err, 0.20)
         self.sig_logD = frac_err_row / np.log(10.)
+
+        # PER-ROW ERRORS, for inputs that publish them (use_row_sigma).
+        #
+        # The flat rule above is right for Sandles+24: those errors were
+        # digitized off a figure, so a flat 20 per cent is the honest statement
+        # of what is recoverable. It is WRONG for a source that publishes real
+        # per-object uncertainties. Tsujita+25 span 0.028-0.389 dex, a factor
+        # 14, and the widest row (DC-842313a, A_V = 2.78 +3.06/-2.53) sits at
+        # the highest logSFR in the sample. Under the flat rule that single
+        # object -- which measures nothing -- would carry 21 per cent of the
+        # sample's Fisher information on q_dust instead of 2 per cent, and the
+        # sample I(q) would be inflated 1.9x.
+        #
+        # Column 6 carries sigma(log10 D) per row, ZERO meaning "use the flat
+        # rule". Sandles rows are zero there, so a default run is byte-identical
+        # to before this switch existed. Asserted rather than defaulted: a
+        # 6-column file with the switch on is a configuration mistake, not a
+        # case to paper over.
+        if self.use_row_sigma:
+            assert dec.shape[1] >= 7, (
+                f'use_row_sigma is on but {self.data_file} has '
+                f'{dec.shape[1]} columns: no per-row sigma to read')
+            row_sig = dec[:, 6]
+            assert np.all(row_sig >= 0.), 'negative per-row sigma in column 6'
+            self.sig_logD = np.where(row_sig > 0., row_sig, self.sig_logD)
 
     def loglkl(self, cosmo, data):
         q = lambda n: (data.mcmc_parameters[n]['current']

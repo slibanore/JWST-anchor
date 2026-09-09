@@ -379,6 +379,19 @@ class Flags:
     #   that slope is being set by the HST block.
     gallumi: bool = False # run the original GALLUMI UVLF_HST_ST_model1 
     decrement: bool = True     # halpha sector: include the Balmer decrement
+    dec_tsujita: bool = False  # decrement: append Tsujita+25 to Sandles+24
+    #   Sandles alone is a LOW-MASS sample: log10 SFR <~ 1.3 (Salpeter), with
+    #   only ~15 per cent of it above the dust switch-on, so A1_dust and q_dust
+    #   are constrained by ~8 galaxies. Tsujita+25 (arXiv:2510.18248, Table 2)
+    #   adds 18 rows / 15 galaxies at log10 SFR = 0.77-2.01, ALL above the
+    #   switch-on, in COSMOS -- disjoint from JADES in sky and parent sample, so
+    #   the two do not double count. On lever arm alone it carries ~12x the
+    #   Fisher information on q that the Sandles points do.
+    #   OFF BY DEFAULT, and the reason is selection, not quality: ALPINE-CRISTAL
+    #   is [CII]-selected, i.e. selected on the dust being measured, and the
+    #   likelihood has no selection function. A dataset that would DOMINATE q
+    #   while being selected on q is a validation set first and a fit input
+    #   second. Turn it on to see whether q moves; report the variant.
     fix_backbone: bool = True  # halpha sector: hold SFR(Mh,z) at the UVLF posterior
     backbone_from: str = 'uvlf'  # tag supplying those fixed values
 
@@ -393,7 +406,10 @@ class Flags:
         if self.sector == 'uvlf':               # no Halpha data in this run
             force.update(aha_prior=False, dkappa_prior=False,
                          lens_half=True, rdust=True, b1=True, decrement=True,
+                         dec_tsujita=False,
                          fix_backbone=True, backbone_from='uvlf')
+        if not self.decrement:
+            force['dec_tsujita'] = False
         if self.jwst_uvlf:
             force['hst_zle8'] = False   # the zle8 module is used regardless
 
@@ -518,6 +534,7 @@ def make_tag(f: Flags) -> str:
         parts += [] if f.lens_half else ['nolensHa']
         parts += [] if f.rdust else ['nordust']
         parts += [] if f.b1 else ['nob1']
+        parts += ['tsu'] if f.dec_tsujita else []
         if f.sector == 'halpha' and not f.decrement:
             parts += ['nodec']
         if f.sector == 'halpha' and not f.fix_backbone:
@@ -1082,6 +1099,7 @@ REGRESSION = dict(
     nakajima_rows=183,
     uvlf_hst_points_all=61,      # the hstonly variant fits all z
     decrement_points=51,
+    decrement_points_tsujita=69,   # 51 Sandles + 18 usable Tsujita rows
     zsfr_rows=122,
     nakajima_r23_closure_median=(0.014, 0.002),
     nakajima_flag_split=(109, 74),

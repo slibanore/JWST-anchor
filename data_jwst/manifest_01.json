@@ -36,6 +36,14 @@
    "rows": 51,
    "desc": "COMMITTED INPUT: Sandles+24 decrements"
   },
+  "decrement_tsujita25.txt": {
+   "rows": 23,
+   "desc": "Tsujita+25 decrements (JWST NIRSpec IFU, COSMOS)"
+  },
+  "decrement_sandles_tsujita.txt": {
+   "rows": 69,
+   "desc": "likelihood input: Sandles+24 + Tsujita+25 decrements"
+  },
   "ratios_nakajima23.csv": {
    "rows": 183,
    "desc": "COMMITTED INPUT: Nakajima+23 Table D1 ratios"
@@ -51,6 +59,6 @@
   "z_uvlf_max": 12.5
  },
  "data_dir": "/mnt/DATA/coding/LIMhighz_JWST/data_jwst",
- "module_hash": "e321c5750636",
- "git": "a8dce02"
+ "module_hash": "3b275d42b649",
+ "git": "b2f47fc"
 }

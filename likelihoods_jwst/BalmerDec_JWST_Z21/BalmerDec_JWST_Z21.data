@@ -17,3 +17,10 @@ BalmerDec_JWST_Z21.use_nuisance = ['A1_dust', 'q_dust', 'r_dust', 'beta1', 'n_at
 # Rewritten at launch from config.Flags.rdust.
 BalmerDec_JWST_Z21.use_rdust = True
 BalmerDec_JWST_Z21.use_beta1 = True
+
+# use_row_sigma: read a per-row sigma(log10 D) from column 6 of the data file
+# wherever it is > 0, falling back to the flat flag rule where it is 0.
+# Rewritten at launch from config.Flags.dec_tsujita: the combined
+# Sandles+Tsujita input carries published errors, the Sandles-only input does
+# not. FALSE keeps the historical behaviour exactly.
+BalmerDec_JWST_Z21.use_row_sigma = False
