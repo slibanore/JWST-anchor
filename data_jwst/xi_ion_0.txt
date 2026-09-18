@@ -1,0 +1,39 @@
+z log10xi0 log10errxiup log10errxidown arxiv
+4.4 25.27 0.03 0.03 1511.08504 # Calzetti law
+5.25 25.51 0.12 0.12 1511.08504 # Calzetti law
+4.9 25.48 0.06 0.06 1711.03735 # LAEs
+6.5 25.51 0.09 0.09 1706.06591 # LAEs
+4.5 25.44 0.10 0.12 1902.02786 # 9 < Mgals < 10
+4.5 25.35 0.12 0.17 1902.02786 # 8 < Mgals < 9
+4.5 25.54 0.14 0.20 1902.02786 # 7 < Mgals < 8 
+7.9 25.97 0.18 0.28 2204.02986 # intrinsic
+6. 25.164 0.51 0.50 2512.10839 # flat in MUV , 25.05+0.006*19 (MUV of HST as written )
+7.043 25.68 0. 0. 1504.06881 # single gal
+7.73 25.59 0.03 0.04 1606.01304 # single gal
+7.477 25.58 0.04 0.04 1606.01304 # single gal
+7.154 25.58 0.03 0.09 1606.01304 # single gal
+6.72 25.6 0.1 0.1 2401.16934 # Extreme emission line galaxies
+6.71 25.2 0.1 0.2 2401.16934 # Extreme emission line galaxies
+6.63 25.6 0.1 0.1 2401.16934 # Extreme emission line galaxies
+6.34 25.3 0.1 0.1 2401.16934 # Extreme emission line galaxies
+6.33 25.4 0.1 0.1 2401.16934 # Extreme emission line galaxies
+5.98 25.4 0.1 0.1 2401.16934 # Extreme emission line galaxies
+5.94 25.6 0.1 0.1 2401.16934 # Extreme emission line galaxies
+5.94 25.2 0.1 0.1 2401.16934 # Extreme emission line galaxies
+5.89 25.5 0.1 0.1 2401.16934 # Extreme emission line galaxies
+5.82 25.6 0.1 0.1 2401.16934 # Extreme emission line galaxies
+5.80 25.6 0.1 0.1 2401.16934 # Extreme emission line galaxies
+5.78 25.4 0.1 0.1 2401.16934 # Extreme emission line galaxies
+5.51 25.5 0.1 0.1 2401.16934 # Extreme emission line galaxies
+5.45 26.0 0.5 0.5 2401.16934 # Extreme emission line galaxies
+5.07 25.3 0.1 0.1 2401.16934 # Extreme emission line galaxies
+4.90 25.6 0.1 0.1 2401.16934 # Extreme emission line galaxies
+4.89 25.9 0.1 0.1 2401.16934 # Extreme emission line galaxies
+4.82 25.2 0.1 0.1 2401.16934 # Extreme emission line galaxies
+4.79 25.6 0.1 0.1 2401.16934 # Extreme emission line galaxies
+4.67 25.9 0.1 0.1 2401.16934 # Extreme emission line galaxies
+4.47 25.5 0.2 0.3 2401.16934 # Extreme emission line galaxies
+4.25 25.5 0.1 0.1 2401.16934 # Extreme emission line galaxies
+4.24 25.3 0.1 0.1 2401.16934 # Extreme emission line galaxies
+4.04 25.3 0.1 0.1 2401.16934 # Extreme emission line galaxies
+4.02 25.8 0.1 0.1 2401.16934 # Extreme emission line galaxies

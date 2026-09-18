@@ -20,6 +20,10 @@
    "rows": 53,
    "desc": "likelihood input: JWST-era UVLF, 3 datasets"
   },
+  "oiii_lf_binned.txt": {
+   "rows": 22,
+   "desc": "[OIII] LF, CHECK ONLY (EIGER + COSMOS-3D)"
+  },
   "half_covelopaz25.txt": {
    "rows": 14,
    "desc": "Covelo-Paz+25 blank-field HaLF"
@@ -59,6 +63,6 @@
   "z_uvlf_max": 12.5
  },
  "data_dir": "/mnt/DATA/coding/LIMhighz_JWST/data_jwst",
- "module_hash": "cba2b631a085",
- "git": "eb12b68"
+ "module_hash": "c316cbb6740e",
+ "git": "119542b"
 }
