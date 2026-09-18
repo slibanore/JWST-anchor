@@ -18,6 +18,7 @@ import os
 import re
 import sys
 
+import dataclasses as _dc
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -77,13 +78,34 @@ def test_likelihood_data_constants_match_config():
                         'likelihoods_jwst')
     if not os.path.isdir(root):
         return                                    # modules not present in this checkout
-    # CHABRIER_TO_SALPETER lives in model.py (used by the SFR harmonisation),
-    # the rest in config -- each defined exactly once, which is the point.
-    want = {'salpeter_shift': mz.CHABRIER_TO_SALPETER,
+    # EVERY constant a module reads that config owns. sfe_z_piv is the one
+    # this test used to omit, and omitting it is how the star-formation pivot
+    # sat at 5 in all four .data files while the model assumed 8.
+    want = {'salpeter_shift': C.CHABRIER_TO_SALPETER,
             'alpha_accretion': C.ALPHA_ACCRETION,
             'kappaUV': C.KAPPA_UV,
+            'kappa_ha_log': C.KAPPA_HA_LOG,
+            'mag_zp': C.MAG_ZP,
+            'rho_crit': C.RHO_CRIT,
+            'sfe_z_piv': C.SFE_Z_PIV,
             'z_piv_sigma': C.Z_PIV,
-            'rho_crit': C.RHO_CRIT}
+            'z_piv': C.Z_PIV,
+            'logsfr_piv_ha': C.LOGSFR_PIV_HA,
+            'logsfr_piv_dust': C.LOGSFR_PIV_DUST,
+            'case_b': C.CASE_B_DECREMENT,
+            'frac_err': C.DEC_FRAC_ERR,
+            'sigma_logsfr': C.SIGMA_LOGSFR_DEC,
+            'sigma_MUV_floor': C.SIGMA_MUV_FLOOR,
+            'hst_zle8_cut': C.HST_ZLE8_CUT,
+            'minError': C.MIN_ERROR,
+            'minError_lensed': C.MIN_ERROR_LENSED,
+            'natt_prior_mean': C.NATT_PRIOR[0],
+            'natt_prior_sigma': C.NATT_PRIOR[1],
+            'aha_prior_mean': C.A_HA_PRIOR[0],
+            'aha_prior_sigma': C.A_HA_PRIOR[1],
+            'aha_prior_z': C.A_HA_PRIOR_Z,
+            'aha_prior_logsfr': C.A_HA_PRIOR_LOGSFR,
+            'dkappa_prior_sigma': C.DKAPPA_PRIOR[1]}
     seen = {}
     for name in os.listdir(root):
         f = os.path.join(root, name, f'{name}.data')
@@ -96,11 +118,14 @@ def test_likelihood_data_constants_match_config():
             key, val = line.split('=', 1)
             key = key.split('.')[-1].strip()
             if key in want:
-                got = float(val.strip())
+                # strip an inline comment: the .data format allows one, and
+                # several of these constants carry the reason for their value
+                got = float(val.split('#')[0].strip())
                 assert abs(got - want[key]) <= 1e-9 * max(abs(want[key]), 1.0), (
                     f'{name}.data: {key} = {got} but config has {want[key]}')
                 seen.setdefault(key, []).append(name)
-    assert 'salpeter_shift' in seen, 'salpeter_shift not found in any .data file'
+    for key in ('salpeter_shift', 'sfe_z_piv', 'frac_err', 'sigma_logsfr'):
+        assert key in seen, f'{key} not found in any .data file'
     # constants shared by several modules must agree with each other too
     for key in ('alpha_accretion', 'rho_crit'):
         assert len(seen.get(key, [])) >= 2, f'{key} appears in fewer modules than expected'
@@ -131,15 +156,56 @@ def test_committed_data_files_carry_no_run_state():
 
 
 def test_param_declares_everything_fixed():
-    """write_param_file emits BACKBONE_PARS plus extra_pars. An INHERITED
-    parameter (dsigma_MUV_dz, dlog10Mc_dz) is in neither BACKBONE_PARS nor
-    varying(), so extra_pars must carry the fixed block as well or _pin_fixed
-    has nothing to pin and the run dies at launch."""
+    """Everything config declares must reach the .param.
+
+    write_param_file emits BACKBONE_PARS plus extra_pars, and TWO kinds of
+    parameter arrive only through extra_pars: INHERITED ones (dsigma_MUV_dz,
+    dlog10Mc_dz), which are in neither BACKBONE_PARS nor varying(), and
+    LITERALS (p_Ha under fix_pHa). Either omission leaves _pin_fixed nothing to
+    rewrite and the run dies at launch.
+
+    This checks launch.declared_block's OUTPUT, not the source text. The
+    previous version asserted that a particular dict-comprehension string
+    appeared in launch.py, so it failed the moment the expression was edited --
+    reporting a wording change as a missing declaration. The function is lifted
+    from source rather than imported because launch pulls in CLASS, and these
+    suites must run on a fresh clone.
+    """
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = open(os.path.join(root, 'src', 'launch.py')).read()
-    assert '{**fix, **var}.items()' in src, (
-        'write_param_file is given only the sampled block; an inherited '
-        'parameter would never be declared')
+    blk = _fn_from_source(os.path.join(root, 'src', 'launch.py'),
+                          'declared_block', extra={'C': C})
+    for f in (C.BASELINE_UVLF, C.BASELINE_HALPHA, C.BASELINE_JOINT,
+              _dc.replace(C.BASELINE_HALPHA, fix_pHa=True),
+              _dc.replace(C.BASELINE_JOINT, fix_pHa=True),
+              C.Flags(sector='uvlf', dsig=True, sigma_z_model='broken',
+                      sigma_break=8.0)):
+        out = blk(f)
+        # The pinned BACKBONE is emitted by write_param_file's own block, so it
+        # must NOT appear here -- a duplicate row would be declared twice. What
+        # must appear is everything else config declares.
+        for k in C.fixed(f):
+            if k in C.BACKBONE_PARS and not f.gallumi:
+                assert k not in out, (
+                    f'{C.make_tag(f)}: backbone {k} declared twice')
+                continue
+            assert k in out, f'{C.make_tag(f)}: inherited {k} never declared'
+        for k in C.pinned_literals(f):
+            assert k in out, f'{C.make_tag(f)}: literal {k} never declared'
+        for k in C.varying(f):
+            if f.gallumi or k not in C.BACKBONE_PARS:
+                assert k in out, f'{C.make_tag(f)}: sampled {k} never declared'
+        # write_param_file needs a full row for every one of them
+        for k, v in out.items():
+            assert len(v) == 5, (
+                f'{C.make_tag(f)}: {k} declared as {v!r}, not a '
+                '(start, lo, hi, sigma, scale) row')
+        # sigma_acc / dsigma_MUV_dz are the case this test exists for: pinned,
+        # NOT backbone, and reachable only through extra_pars
+        if C.sigma_z_name(f.sigma_z_model) in C.fixed(f):
+            assert C.sigma_z_name(f.sigma_z_model) in out, (
+                f'{C.make_tag(f)}: the inherited growth parameter is not '
+                'declared, so _pin_fixed cannot hold it and the scatter would '
+                'be flat')
 
 
 def test_pinned_sigma_inherits_its_form():
@@ -512,12 +578,24 @@ def test_install_writes_every_switch_each_module_reads():
     lik = os.path.join(root, 'likelihoods_jwst')
     if not os.path.isdir(lik):
         return
-    RUNTIME = {'use_dsigma_MUV_dz', 'sigma_break', 'z_piv_sigma', 'use_mcz',
-               'sigma_z_model', 'sigma_acc_index', 'acc_omegas',
-               'z_sigma_freeze',
-               'use_dustz', 'use_rdust', 'use_beta1', 'dataset_ids',
-               'use_aha_prior', 'use_dkappa_prior', 'minError',
-               'minError_lensed', 'lensed_ids'}       
+    # An EXEMPTION list, not a whitelist. A whitelist cannot see a switch
+    # nobody remembered to add: use_row_sigma was read by BalmerDec, written by
+    # nothing, and invisible here, so turning on dec_tsujita swapped the data
+    # file and silently kept the flat error rule. Everything a module reads is
+    # now checked unless it is exempted deliberately.
+    EXEMPT = {
+        # genuine zeus21 / Sheth-Tormen constants, which config does not own
+        'c', 'MpcToKm', 'yrTos', 'AST', 'aST', 'pST', 'deltaST', 'z_max_pk',
+        # module internals and methods
+        'points', 'weights', 'Mhalos', 'zs', 'zbins', 'raw0', 'C',
+        'z', 'logsfr', 'logD_obs', 'sig_logD', 'UVLF_HST', 'UVLF_JWST',
+        'UVLF_data', 'betainterp', 'dbetadMUVinterp', 'zmax_beta',
+        'row_nodes', 'row_glw', 'z_nodes', '_cosmo_key', '_hmf_cache',
+        'AUV', 'Matom', 'Hub_invyr', 'HMF', 'MUV_of_Mh_vec',
+        'logSFR_of_Mh_vec', 'sigma_MUV_of_z', 'first_integrand',
+        'betaAverage', 'rcomoving', 'integrator', 'AP_effect', 'dVdz',
+        '_build', 'loglkl', 'need_cosmo_arguments', 'data_file',
+    }
     written = {}
     saved = (L._set_attr, L.shutil.copytree, L.shutil.copy, L.os.makedirs)
 
@@ -551,7 +629,7 @@ def test_install_writes_every_switch_each_module_reads():
                 f = os.path.join(lik, name, '__init__.py')
                 if not os.path.exists(f):
                     continue
-                reads = set(re.findall(r'self\.(\w+)', open(f).read())) & RUNTIME
+                reads = set(re.findall(r'self\.(\w+)', open(f).read())) - EXEMPT
                 missing = sorted(reads - written[name])
                 assert not missing, (
                     f'{C.make_tag(flags)}: {name} reads {missing} but install() '
@@ -738,6 +816,8 @@ CONFIGS = [
     C.Flags(sector='joint'), C.Flags(sector='joint', lens_uvlf=False),
     C.Flags(sector='joint', lens_uvlf=False, lens_half=False),
     C.Flags(sector='joint', dsig=True, rdust=False, b1=False),
+    C.Flags(sector='halpha', fix_pHa=True),
+    C.Flags(sector='joint', fix_pHa=True),
 ]
 
 
@@ -765,16 +845,8 @@ def test_irrelevant_flags_are_normalized():
             f'({C.make_tag(a)} vs {C.make_tag(b)}) although it selects nothing')
         assert C.experiments(a) == C.experiments(b), (sec, 'experiments differ')
         # Normalised to FALSE, so the token is always present and the BARE tag
-        # `uvlf_hstonly` is unreachable from any Flags object. That matters:
-        # LEGACY_TAGS maps it to the pre-grammar chain UVLF_astro_z21_hst_v2,
-        # which has no manifest, so run_guard would LOAD it after printing
-        # 'Flags NOT verified'.
+        # `uvlf_hstonly` is unreachable from any Flags object.
         assert 'nolensUV' in C.make_tag(a), C.make_tag(a)
-    assert not any(C.make_tag(C.Flags(sector='uvlf', jwst_uvlf=False,
-                                      lens_uvlf=x)) in C.LEGACY_TAGS
-                   for x in (True, False)), (
-        'an hstonly Flags resolves to a LEGACY_TAGS alias: a pre-grammar chain '
-        'under a different parametrisation would be silently loaded')
     # ...but it must survive when the JWST file IS in
     assert C.Flags(sector='uvlf', lens_uvlf=False) != C.Flags(sector='uvlf')
     # hst_zle8 selects a DIFFERENT dataset (51 points vs 61), so it must reach
@@ -870,27 +942,37 @@ def test_halpha_tag_records_which_backbone_it_is_pinned_to():
     growth_token reads the token off the source TAG, a pure string operation,
     so make_tag stays a pure function of Flags -- fixed() would have to open
     the source manifest, which make_tag must never do."""
-    base = dict(sector='halpha', lens_half=True, decrement=True, rdust=True,
-                b1=True, aha_prior=True, fix_backbone=True)
-    tags = {bb: C.make_tag(C.Flags(backbone_from=bb, **base)) for bb in
-            ('uvlf_nolensUV_dsigacc_dustz', 'uvlf_nolensUV_dsigB8_dustz',
-             'uvlf_nolensUV_dsigacc0.5_dustz', 'uvlf_nolensUV_dustz')}
+    import dataclasses as _dc
+    # FROM THE BASELINE, not a hand-built Flags, and asserting on the growth
+    # TOKEN rather than on the whole tag string. Three hard-coded tags here
+    # ('halpha_dsigacc_aha' and friends) went stale the moment dec_tsujita
+    # defaulted to True and make_tag began appending '_tsu', and this test then
+    # failed on its own literals rather than on anything make_tag did.
+    SRC = {'uvlf_nolensUV_dsigacc_dustz':    'dsigacc',
+           'uvlf_nolensUV_dsigB8_dustz':     'dsigB8',
+           'uvlf_nolensUV_dsigacc0.5_dustz': 'dsigacc0.5',
+           'uvlf_nolensUV_dustz':            None}
+    tags = {bb: C.make_tag(_dc.replace(C.BASELINE_HALPHA, backbone_from=bb))
+            for bb in SRC}
     assert len(set(tags.values())) == len(tags), (
         f'two backbones share a halpha tag: {tags}')
-    assert tags['uvlf_nolensUV_dsigacc_dustz'] == 'halpha_dsigacc_aha', tags
-    assert tags['uvlf_nolensUV_dsigB8_dustz'] == 'halpha_dsigB8_aha', tags
-    assert tags['uvlf_nolensUV_dustz'] == 'halpha_aha', (
-        'a backbone with no growth parameter must leave the tag as it was', tags)
-    # the superseded chain is on disk under the pre-token name
-    assert C.LEGACY_TAGS.get('halpha_dsigB8_aha') == 'halpha_aha', (
-        'the broken-form halpha chain predates the token and must still resolve')
+    for bb, tok in SRC.items():
+        parts = tags[bb].split('_')
+        assert parts[0] == 'halpha', tags[bb]
+        if tok is None:
+            assert not any(p.startswith('dsig') for p in parts), (
+                'a backbone with no growth parameter must leave the tag as it '
+                'was', tags)
+        else:
+            assert tok in parts, (bb, tok, tags[bb])
     # make_tag must not touch the filesystem: growth_token is a string operation
     import config as _C
     _saved = _C.source_has_par
     _C.source_has_par = lambda *a, **k: (_ for _ in ()).throw(
         AssertionError('make_tag read the source manifest'))
     try:
-        C.make_tag(C.Flags(backbone_from='uvlf_nolensUV_dsigacc_dustz', **base))
+        C.make_tag(_dc.replace(C.BASELINE_HALPHA,
+                              backbone_from='uvlf_nolensUV_dsigacc_dustz'))
     finally:
         _C.source_has_par = _saved
  
@@ -1010,6 +1092,17 @@ def _fn_from_source(path, name, extra=None):
             exec(compile(_ast.Module([node], []), path, 'exec'), ns)
             return ns[name]
     raise AssertionError(f'{path}: no module-level def {name}')
+
+
+def _const_from_source(path, name):
+    """Value of a module-level constant, without importing the module."""
+    import ast as _ast
+    tree = _ast.parse(open(path).read())
+    for node in tree.body:
+        if isinstance(node, _ast.Assign) and any(
+                getattr(t, 'id', None) == name for t in node.targets):
+            return eval(compile(_ast.Expression(node.value), path, 'eval'))
+    raise AssertionError(f'{path}: no module-level {name}')
 
 
 def _lik_root():
@@ -1256,7 +1349,16 @@ def test_one_scatter_evolution():
         # .data happens to carry.
         off = [float(f(_SigmaSelf(mo, False, 0.0, ZF), _SigmaData(s, sa, ds), z))
                for mo in C.SIGMA_Z_MODELS for z in zs]
-        assert max(off) == min(off) == s, (
+        _flat = max(C.SIGMA_MUV_FLOOR, s)
+        # ... and the growth-off branch must agree with src/model.py too. It did
+        # not: the modules returned a raw sigma_MUV there while model.py applied
+        # the floor, so a constant-scatter run disagreed with its own forecast
+        # anywhere sigma_MUV fell below the floor.
+        for z in zs:
+            b = float(mz.sigma_MUV_of_z(z, s, model='broken', z_freeze=ZF))
+            assert abs(_flat - b) < 1e-12, (
+                f'{m}: growth-off sigma {_flat} disagrees with src/model.py {b}')
+        assert max(off) == min(off) == _flat, (
             f'{m}: with use_dsigma_MUV_dz = False, sigma(z) must be the '
             f'constant sigma_MUV = {s} under every model, got '
             f'[{min(off)}, {max(off)}]')
@@ -1284,3 +1386,91 @@ if __name__ == '__main__':
         fn()
         print('PASS', fn.__name__)
     print(f'\n{len(fns)} convention tests passed')
+
+def test_one_decrement_scatter():
+    """sigma_logD_int must be the TRUNCATED form in every copy, and must take the
+    pre-floor dust argument.
+
+    src/model.py carried a two-argument version using sigma_A flat while
+    BalmerDec_JWST_Z21 -- the module that produced the chains -- used
+    sd_A_trunc. The two disagreed in physics AND in signature, so
+    src/figures.py, which calls it with three arguments, could not run at all.
+    """
+    root = _lik_root()
+    if not os.path.isdir(root):
+        return
+    x = np.array([-3., -1., -0.3, 0., 0.3, 1., 3.])
+    for m in ('HaLF_JWST_Z21', 'BalmerDec_JWST_Z21'):
+        src = open(os.path.join(root, m, '__init__.py')).read()
+        if 'def sigma_logD_int' not in src:
+            continue                      # HaLF carries no decrement scatter
+        # sigma_logD_int needs BOTH sd_A_trunc and the module-level LAM_RATIO,
+        # handed over as a namespace -- `extra` is dict-updated into the globals
+        # the function is executed with. LAM_RATIO is lifted from the module
+        # SOURCE rather than taken from model.py, so a wavelength that drifted
+        # between config.LAM and the embedded copy is caught here.
+        _src = os.path.join(root, m, '__init__.py')
+        _sd = _fn_from_source(_src, 'sd_A_trunc')
+        _lam = _const_from_source(_src, 'LAM_RATIO')
+        assert abs(_lam - mz.LAM_RATIO) < 1e-12, (
+            f'{m}: LAM_RATIO = {_lam} but config.LAM gives {mz.LAM_RATIO}')
+        f = _fn_from_source(_src, 'sigma_logD_int',
+                            extra={'sd_A_trunc': _sd, 'LAM_RATIO': _lam})
+        for sg in (0.2, 0.74, 2.0):
+            for nn in (0.55, 1.08, 1.9):
+                assert np.allclose(f(x, sg, nn), mz.sigma_logD_int(x, sg, nn),
+                                   atol=1e-14), m
+    # the truncation is what distinguishes it from the flat form
+    lam = mz.LAM_RATIO
+    assert abs(float(mz.sigma_logD_int(0., 1., 1.08))
+               - 0.4 * (lam**1.08 - 1.) * 0.5838) < 1e-3, 'value at the threshold'
+    assert float(mz.sigma_logD_int(-5., 1., 1.08)) < 1e-3, 'must vanish below'
+
+
+def test_frozen_conventions_are_recorded():
+    """A constant that changes the MODEL without changing any FLAG leaves no
+    trace in the tag, so the manifest has to carry it. SFE_Z_PIV was wrong for a
+    whole run suite and nothing on disk could have revealed it."""
+    conv = C.frozen_conventions()
+    must = {'Z_PIV', 'SFE_Z_PIV', 'LOGSFR_PIV_HA', 'LOGSFR_PIV_RATIO',
+            'LOGSFR_PIV_DUST', 'CASE_B_DECREMENT', 'KAPPA_UV', 'KAPPA_HA_LOG',
+            'MAG_ZP', 'ALPHA_ACCRETION', 'CHABRIER_TO_SALPETER', 'MIN_ERROR',
+            'MIN_ERROR_LENSED', 'LOGL_MAX', 'DEC_FRAC_ERR', 'SIGMA_LOGSFR_DEC',
+            'SIGMA_MUV_FLOOR', 'HST_ZLE8_CUT', 'SIGMA_ACC_INDEX', 'Z_RATIO_MAX'}
+    missing = sorted(must - set(conv))
+    assert not missing, f'frozen_conventions() omits {missing}'
+    for k, v in conv.items():
+        if k == 'DKAPPA_PRIOR':
+            continue
+        want = getattr(C, k)
+        if isinstance(want, tuple):
+            want = list(want)
+        assert v == want, f'{k}: manifest would record {v}, config has {want}'
+
+
+def test_pHa_leaves_the_vector_but_stays_declared():
+    """fix_pHa REMOVES p_Ha from the sampled vector and pins it at a LITERAL.
+
+    It must still be DECLARED, because the Halpha likelihood reads it and
+    use_nuisance names it unconditionally -- MontePython errors at
+    initialisation on a nuisance the .param file does not declare. And the
+    value must come from config, not from a source chain: unlike the backbone,
+    no run has to exist for this one to be launchable.
+    """
+    on = C.Flags(sector='halpha', fix_pHa=True)
+    off = C.Flags(sector='halpha', fix_pHa=False)
+    assert 'p_Ha' in C.varying(off) and 'p_Ha' not in C.varying(on), (
+        'fix_pHa must REMOVE p_Ha from the sampled vector, not fix it in place')
+    assert len(C.varying(on)) == len(C.varying(off)) - 1
+    assert C.pinned_literals(on) == {'p_Ha': C.PHA_FIXED}
+    assert not C.pinned_literals(off)
+    assert 'p_Ha' in C.declared(on), 'p_Ha must still be DECLARED when pinned'
+    assert 'p_Ha' in C.use_nuisance(on, 'HaLF_JWST_Z21')
+    # sampled and pinned must never overlap, or _pin_fixed would zero the
+    # proposal width of a parameter the covmat still carries
+    assert not (set(C.varying(on)) & set(C.pinned_literals(on)))
+    # the tag has to record it: a run with p_Ha held is not comparable with one
+    # that sampled it, and nothing else in the flag set distinguishes them
+    assert C.make_tag(on) != C.make_tag(off) and 'pHa1' in C.make_tag(on)
+    # and the UVLF sector, which has no Halpha data, must normalise it away
+    assert not C.Flags(sector='uvlf', fix_pHa=True).fix_pHa

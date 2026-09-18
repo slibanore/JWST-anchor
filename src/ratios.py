@@ -6,36 +6,33 @@ Fits, jointly and with censoring,
     log10 R3 = a0 + a1 u + aq u^2 + a2 (z - Z_PIV)      [OIII]5007 / Hbeta
     log10 R2 = b0 + b1 u          + b2 (z - Z_PIV)      [OII]3727  / Hbeta
 
-with u = logSFR - SFR_PIV. R3 CARRIES A QUADRATIC TERM AND R2 DOES NOT, and
-that asymmetry is not a modelling preference: it follows from the strong-line
-calibrations themselves. Sanders+24 give log R3 as a QUADRATIC in x = Z - 8 and
-log R2 as LINEAR in the same variable, and the mass-metallicity relation is
-close to linear in log SFR over this range, so composing them makes R3 curve
-and leaves R2 straight. Propagating our own Z(SFR) fit through Sanders predicts
-aq = -0.037 per dex^2 -- reaching -0.03 dex at logSFR = 1.5 and -0.13 at 2.5,
-which is not negligible where the sample has galaxies.
+with u = logSFR - LOGSFR_PIV_RATIO, free intrinsic scatters and a free intrinsic
+correlation.
 
-Whether the data can SEE it is a separate question from whether it should be
-there. The curvature exceeds the intrinsic scatter of 0.12 dex only beyond
-logSFR ~ 2, where the sample thins out, so aq may well come back consistent
-with zero. That is a useful result either way: it either measures the turnover
-or bounds it, and both are better than assuming a straight line because the
-straight line was easier.
+R3 CARRIES A QUADRATIC TERM AND R2 DOES NOT, and that asymmetry follows from the
+strong-line calibrations rather than from preference: Sanders+24 give log R3 as
+a QUADRATIC in x = Z - 8 and log R2 as LINEAR in the same variable, and the
+mass-metallicity relation is close to linear in log SFR over this range, so
+composing them makes R3 curve and leaves R2 straight. Propagating our own Z(SFR)
+fit through Sanders predicts aq = -0.037 per dex^2, reaching -0.03 dex at
+logSFR = 1.5 and -0.13 at 2.5.
 
-with free intrinsic scatters and a free intrinsic correlation.
+Whether the data can SEE it is a separate question from whether it belongs. The
+curvature exceeds the intrinsic scatter of 0.12 dex only beyond logSFR ~ 2, where
+the sample thins out, so aq may well come back consistent with zero. That is a
+useful result either way: it either measures the turnover or bounds it.
 
-This module exists so that the notebook and tests/test_likelihood.py exercise
-the SAME code. The likelihood previously lived in notebook cells, where it could
-not be imported and therefore could not be tested.
+This module exists so that the notebook and tests/test_likelihood.py exercise the
+SAME code; the likelihood previously lived in notebook cells, where it could not
+be imported and therefore could not be tested.
 
 Four things this does that a least-squares fit cannot
 -----------------------------------------------------
-1. CENSORING, WITH OPPOSITE SIGNS PER LINE. An undetected Hbeta makes R3 a
-   LOWER limit. An undetected [OII] makes O32 a lower limit and hence
-   R2 = R3/O32 an UPPER limit. Dropping either biases the faint end, in
-   opposite directions -- on synthetic data (see the tests) discarding them
-   biases the R2 normalisation by +0.16 dex and inflates its intrinsic scatter
-   from 0.20 to 0.29.
+1. CENSORING, WITH OPPOSITE SIGNS PER LINE. An undetected Hbeta makes R3 a LOWER
+   limit. An undetected [OII] makes O32 a lower limit and hence R2 = R3/O32 an
+   UPPER limit. Dropping either biases the faint end, in opposite directions: on
+   synthetic data, discarding them biases the R2 normalisation by +0.16 dex and
+   inflates its intrinsic scatter from 0.20 to 0.29.
 2. JOINT FIT WITH A FREE CORRELATION. log R2 = log R3 - log O32 shares R3
    algebraically and Hbeta physically, so the residuals are correlated. That
    correlation is what cov_ln_pair(OIII, OII) needs for the cross-spectrum.
@@ -59,9 +56,7 @@ PAR_NAMES = ['a0', 'a1', 'a2', 'aq', 'b0', 'b1', 'b2',
 N_PAR = 10
 
 # LaTeX label per parameter, kept HERE beside PAR_NAMES so the two cannot drift.
-# Hand-written label lists in the notebook went stale the moment aq was added:
-# one had nine entries for a ten-parameter vector, another had them in the wrong
-# order, and neither failure raises -- the plot simply mislabels its axes.
+# A mislabelled axis does not raise.
 PAR_TEX = {'a0': r'$a_0$', 'a1': r'$a_1$', 'a2': r'$a_2$', 'aq': r'$a_q$',
            'b0': r'$b_0$', 'b1': r'$b_1$', 'b2': r'$b_2$',
            'sigma_int_R3': r'$\sigma_{{\rm int},3}$',
@@ -77,10 +72,10 @@ class RatioData:
     sfr, zz  : regressors, already pivoted
     sx       : 1-sigma error on logSFR
     e3, e2   : measurement errors on y3, y2 (dex)
-    gA       : both measured            -> bivariate normal
+    gA       : both measured                 -> bivariate normal
     gB       : R3 measured, R2 censored ABOVE -> exact conditional term
-    gC       : R3 measured, no O32      -> R3 marginal only
-    gD       : R3 censored BELOW        -> P(R3 > limit); R2 carries no information
+    gC       : R3 measured, no O32           -> R3 marginal only
+    gD       : R3 censored BELOW             -> P(R3 > limit); R2 uninformative
     """
     y3: np.ndarray
     y2: np.ndarray
@@ -98,8 +93,8 @@ class RatioData:
         n = len(self.y3)
         for g in (self.gA, self.gB, self.gC, self.gD):
             assert g.dtype == bool and len(g) == n
-        # NOTE: `.all()` with parentheses. `.all` alone is a bound method and is
-        # always truthy -- a check written that way asserted nothing for weeks.
+        # `.all()` WITH parentheses: `.all` alone is a bound method and always
+        # truthy, so the check would assert nothing.
         assert (self.gA | self.gB | self.gC | self.gD).all(), 'a row is in no group'
         assert int(self.gA.sum() + self.gB.sum() + self.gC.sum()
                    + self.gD.sum()) == n, 'groups overlap'
@@ -117,11 +112,11 @@ class RatioData:
 def covariance(th: np.ndarray, d: RatioData):
     """Total 2x2 covariance per galaxy: intrinsic + measurement + x-error.
 
-    The measurement off-diagonal is e3**2 exactly (log R2 = log R3 - log O32,
-    independent O32 error), NOT a free parameter -- only rho is fitted.
+    The measurement off-diagonal is e3**2 exactly (log R2 = log R3 - log O32 with
+    an independent O32 error), NOT a free parameter -- only rho is fitted.
     """
-    # the effective R3 slope at the pivot is a1; the quadratic term contributes
-    # 2 aq u, which varies per galaxy. Using the LOCAL slope is what the
+    # The effective R3 slope at the pivot is a1; the quadratic contributes
+    # 2 aq u, which varies per galaxy. The LOCAL slope is what the
     # effective-variance method requires.
     a1, aq, b1 = th[1], th[3], th[5]
     a1_eff = a1 + 2. * aq * d.sfr
@@ -167,7 +162,7 @@ def loglike(th: np.ndarray, d: RatioData) -> float:
 
 
 # aq is centred on zero and wide enough to contain both the Sanders-implied
-# -0.037 and a null result comfortably
+# -0.037 and a null result comfortably.
 PRIOR = dict(a0=(0.2, 1.4), a1=(-1., 1.), a2=(-0.3, 0.3), aq=(-0.4, 0.4),
              b0=(-1.5, 1.0), b1=(-1.5, 1.5), b2=(-0.3, 0.3),
              ln_s3=(np.log(0.01), np.log(1.)), ln_s2=(np.log(0.01), np.log(1.)),
@@ -194,7 +189,7 @@ def fit(d: RatioData, p0=None, nwalkers: int = 40, nstep: int = 15000,
     import emcee
     if p0 is None:
         # aq starts at the Sanders-implied value, not at zero: a start point
-        # that is a special case of the model can stall a walker on it
+        # that is a special case of the model can stall a walker on it.
         p0 = np.array([0.78, 0.10, 0.0, -0.037, -0.10, 0.30, 0.0,
                        np.log(0.11), np.log(0.20), 0.3])
     assert np.isfinite(logprob(p0, d)), 'start point has zero probability'

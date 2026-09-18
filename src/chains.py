@@ -1,41 +1,26 @@
 """
-mcmc_tools.py -- shared MCMC machinery for the UVLF pipeline notebooks.
+src/chains.py -- shared MCMC machinery: param files, launch, diagnostics, plots.
 
-Extracted from step1_reproduce_GALLUMI_UVLF.ipynb and step3_jwst_likelihood_mcmc.ipynb
-(the code that was actually run and tested there), then generalized to support two cases:
+Two cases:
+  'astro'  every cosmological parameter FIXED (sigma = 0 in the .param file, the
+           canonical MontePython way). They are still passed to CLASS, which runs
+           ONCE at initialization and never again, so steps are likelihood-only.
+           No Pantheon, no ns_prior.
+  'full'   free cosmology, Pantheon, ns_prior. Not used by the current analysis.
 
-  CASE 'astro'  -- all cosmological parameters FIXED (sigma=0 in the param file: the
-                   canonical MontePython way; they are still passed to CLASS, which then
-                   runs ONCE at initialization and never again, so steps are
-                   likelihood-only and far cheaper than the ~7.75 s/step of the joint
-                   run). No Pantheon (M dropped), no ns_prior. The BBN prior needs no
-                   action: it is hardcoded inside the GALLUMI UVLF likelihood as a
-                   Gaussian on omega_b (verified in the public repo, __init__.py line
-                   ~264), so with omega_b fixed it contributes only a constant to -lnL.
-  CASE 'full'   -- the final production configuration: free cosmology, Pantheon,
-                   ns_prior. Run once at the very end.
+CHAIN COLUMNS ARE DERIVED, NEVER HARDCODED. chain_columns(param_file) reads
+{name: column} from the .param file, because the layout -- [mult, -lnL] + varying
+params in file order + derived params in file order -- changes with the varying
+set, which is exactly what the flag grammar varies.
 
-Chain-column fragility fix: the old notebooks hardcoded column indices
-("# 0 mult, 1 -lnL, 2 sigma8, ..."), which silently breaks when the varying-parameter
-set changes (exactly what the astro case does). Use chain_columns(param_file) instead:
-it derives {name: column} from the param file itself (MontePython convention:
-[multiplicity, -lnL] + varying params in file order + derived params in file order).
-
-NOT verifiable from inside this module: MontePython execution itself. The smoke test
-IS the verification step for a new configuration -- in particular the astro case's
-zero-varying-cosmo mode should be confirmed by a successful smoke run before launch.
-Known caveat carried over from the project log (#74/#91): smoke-test s/step twice
-disagreed with the production-observed rate (29.19 and 59.43 vs 7.75); treat the smoke
-number as an upper bound for budgeting and trust the production-measured rate.
+MontePython execution itself cannot be verified from inside this module: the
+smoke test is that verification, and must pass before any launch. Its s/step has
+historically OVERESTIMATED the production rate by a factor of a few, so treat it
+as an upper bound for budgeting.
 """
-
-# GENERATED from mcmc_tools.py for the Zeus21-native pipeline: COSMO_PARS/
-# ASTRO_PARS/HA_DEC_PARS/CLASS_ARGS + derived-param lines replaced; all
-# generic machinery (setup/launch/status/report/...) byte-identical to the
-# certified original. over_sampling for case=full: revisit at step5.
 import subprocess, glob, time, json, signal, shutil
 from config import (BASE as NEW_BASE, GALLUMI_DIR, MP_DIR, CLASS_DIR,
-                    ANALYSIS_DIR, DATA_DIR as JWST_DIR, CHAIN_DIR,
+                    ANALYSIS_DIR, DATA_DIR as JWST_DIR, CHAIN_DIR, SMOKE_DIR,
                     fig_dir, EDGE_FRAC_REPORT, EDGE_FRAC_QUOTE, COSMO_TOL)
 import os
 import numpy as np
@@ -58,28 +43,23 @@ from classy import Class
 
 # ----------------------------------------------------------------------------------
 # GALLUMI-verbatim parameter definitions (start value, lower, upper, sigma, scale).
-# Start values = GALLUMI's published bestfit, as in the tested notebook-3 param files.
-# Mc_slope upper bound 6 (not GALLUMI's 3): the deliberate prior widening of tex
-# Sec. "Joint run" (HST-only posterior piles against the old bound).
+# Start values = GALLUMI's published bestfit.
+# The boxes live in config.GALLUMI_PARS, where Mc_slope spans [-3, 3]. A comment
+# here previously claimed an upper bound of 6 from a prior widening that config
+# does not carry; the two disagreed and only the comment was ever read.
 # ----------------------------------------------------------------------------------
-# START VALUES COME FROM config.COSMO, not from a second copy of the numbers.
-# They used to be written out here, and write_param_file emits the cosmology
-# block from THIS table -- so the cosmology CLASS actually ran with came from
-# chains.py while the cosmology every manifest recorded, and assert_cosmology
-# checked, came from config.py. They agreed, but nothing enforced it, and this
-# is the same duplication the CLASS_ARGS note below describes.
-# Only the BOX and the proposal width are stated here; those are sampler
-# settings, not cosmology. MontePython units: omega_b is scaled by 0.01 and
-# A_s enters as ln(10^10 A_s).
+# START VALUES COME FROM config.COSMO. write_param_file emits the cosmology block
+# from THIS table, so a second copy of the numbers here would be the cosmology
+# CLASS actually ran with, while config.COSMO was the one every manifest recorded.
+# Only the BOX and the proposal width belong here; those are sampler settings, not
+# cosmology. MontePython units: omega_b is scaled by 0.01, A_s enters as
+# ln(10^10 A_s).
 from config import COSMO as _COSMO      # noqa: E402
 
-# The .param file has always carried these at the precision written below, and
-# every chain on disk was run with exactly these numbers. They are ROUNDED to
-# that precision on purpose: deriving them and writing full float precision
-# would change the value CLASS is handed in the sixth significant digit, which
-# is harmless physically and still a change, and this file should not silently
-# make one. The assertions are the point of the exercise -- they fail if
-# config.COSMO is edited and this table is not.
+# ROUNDED to the precision the .param file has always carried: writing full float
+# precision would change the value CLASS is handed in the sixth significant digit,
+# which is harmless and still a change. The assertions below are the point --
+# they fail if config.COSMO is edited and this table is not.
 _OB = round(_COSMO['omega_b'] * 100., 5)          # MontePython scale 0.01
 _OC = round(_COSMO['omega_cdm'], 7)
 _HH = round(_COSMO['h'], 4)
@@ -104,33 +84,34 @@ assert (_OB, _OC, _HH, _AS, _NS) == (2.23828, 0.1201075, 0.6781, 3.0448,
                                      0.9660499), (
     'the cosmology written into the .param file has moved off the values every '
     'chain on disk was run with: (%r)' % ((_OB, _OC, _HH, _AS, _NS),))
-# ONE DEFINITION. These tables used to be duplicated here AND in config.py, and
-# write_param_file below emits the backbone block from THIS copy -- so a change
-# made in config (a widened prior, a reparametrization) would silently not reach
-# the .param file, while the manifest recorded the config values. That is not
-# hypothetical: the local HA_DEC_PARS still carried A_piv at (-2, 4) after the
-# box had been widened to (-6, 4) and then replaced by s_on entirely.
-# HA_DEC_PARS is deleted (launch.write_inputs passes the Halpha block through
-# extra_pars from config.varying()); ASTRO_PARS now aliases config.
+# ONE DEFINITION. write_param_file emits the backbone block from THIS name, so a
+# local copy would mean a widened prior in config never reaching the .param file
+# while the manifest recorded the config value. ASTRO_PARS aliases config; the
+# Halpha block goes through extra_pars from config.varying().
 from config import BACKBONE_PARS as ASTRO_PARS      # noqa: E402
 M_PAR = ('M', (-1.943457e+01, None, None, 0.05, 1))   # Pantheon nuisance, only with Pantheon
 
-# from config: one definition. Strings are quoted at WRITE time below, not
-# stored pre-quoted, so the same dict can be handed to classy directly.
+# Strings are quoted at WRITE time below, not stored pre-quoted, so the same dict
+# can be handed to classy directly.
 from config import CLASS_ARGS      # noqa: E402
 
 
 # ==================================================================================
 # 0. Paths / run bookkeeping
 # ==================================================================================
-def setup(base, run_name, notebook, target_hours=20.0, n_chains=4):
-    """All project paths in one dict; asserts the repos exist; creates run dirs."""
+def setup(base, run_name, notebook, target_hours=20.0, n_chains=4,
+          chain_dir=None):
+    """All project paths in one dict; asserts the repos exist; creates run dirs.
+
+    chain_dir overrides where RUN_DIR is placed. Pass config.SMOKE_DIR for a
+    smoke run, so it does not create an empty production folder beside the real
+    ones."""
     P = dict(
         BASE=base,
         MP_DIR=MP_DIR,
         GALLUMI_DIR=GALLUMI_DIR,
         ANALYSIS_DIR=ANALYSIS_DIR,
-        RUN_DIR=f'{CHAIN_DIR}/{run_name}',      # CHAIN_DIR, from config
+        RUN_DIR=f'{chain_dir or CHAIN_DIR}/{run_name}',
         FIG_DIR=FIG_DIR_notebook(notebook),
         TARGET_HOURS=target_hours, N_CHAINS=n_chains, RUN_NAME=run_name,
     )
@@ -213,21 +194,17 @@ def write_param_file(path, case, experiments, cosmo_fix=None, over_sampling='aut
 def patch_mp_initial_compute(mp_dir):
     """Idempotent one-line patch to montepython/mcmc.py, REQUIRED for the astro case.
 
-    Root cause (verified in montepython_public + class_public source): before the
-    starting likelihood is computed, chain() picks a starting position via
-    get_new_position(), which calls data.check_for_slow_step() (mcmc.py:183); with
-    zero varying cosmo parameters that sets need_cosmo_update=False (data.py:761-763,
-    the first-call KeyError protection never fires on that branch). compute_lkl's
-    fallback guard `(not cosmo.state)` cannot save it because classy's `state`
-    property is hardcoded `return True` (classy.pyx). Net effect: the initial
-    cosmo.compute() is skipped and the first likelihood evaluation crashes
-    (uninitialized background -> divide-by-zero warnings -> sigma_cb
-    'No power spectrum computed').
+    With zero varying cosmological parameters, data.check_for_slow_step() sets
+    need_cosmo_update = False before the starting likelihood is computed, and
+    compute_lkl's `(not cosmo.state)` guard cannot save it because classy's
+    `state` property is hardcoded to True. The initial cosmo.compute() is
+    therefore skipped and the first likelihood evaluation crashes on an
+    uninitialized background.
 
-    The patch forces one CLASS compute at the starting point. Harmless for the full
-    case (need_cosmo_update is True there anyway); afterwards the astro case never
-    recomputes NOR cleans up (both are gated on need_cosmo_update), which is exactly
-    the intended compute-once behavior."""
+    The patch forces one CLASS compute at the starting point. Harmless for the
+    full case; afterwards the astro case never recomputes nor cleans up, both
+    being gated on need_cosmo_update, which is the intended compute-once
+    behaviour."""
     path = f'{mp_dir}/montepython/mcmc.py'
     src = open(path).read()
     if '[project patch] force initial CLASS compute' in src:
@@ -256,10 +233,10 @@ def _read_names(fname):
 
 
 def slice_covmat(src, dst, keep):
-    """Write a covmat containing only `keep` (name-matched, order of `keep`).
-    MontePython can also auto-adapt a covmat with extra names, but an explicit slice
-    keeps the proposal provenance unambiguous. Units: covmat entries are in SAMPLED
-    units (project note: only omega_b has scale != 1) -- slicing never converts."""
+    """Write a covmat containing only `keep`, name-matched and in the order of
+    `keep`. MontePython can auto-adapt a covmat with extra names; an explicit slice
+    keeps the proposal provenance unambiguous. Entries are in SAMPLED units, and
+    slicing never converts."""
     names = _read_names(src)
     cov = np.loadtxt(src)
     idx = [names.index(k) for k in keep]           # KeyError-by-ValueError if missing
@@ -303,16 +280,16 @@ def _mp_cmd(param, bestfit, covmat, f=0.5):
 
 def smoke_test(P, param, bestfit, covmat, N=300, f=0.5, omp='1', update=50, superupdate=20):
     """Short verification run in a throwaway folder; returns s/step = elapsed/N.
-    For a NEW configuration (e.g. the astro case's zero-varying-cosmo mode) this is
-    the test that the stack accepts it at all. Budgeting caveat (#74/#91): smoke
-    rates have historically OVERESTIMATED the production rate by a factor of a few;
-    use the suggestion below as a floor for N, not a precise plan."""
-    # CHAIN_DIR, not P['BASE']/chains: P['BASE'] is the repo root, and building
-    # the smoke folder from it created a stray top-level chains/ directory
-    # separate from analysis_JWSTanchor/chains where every real run lives.
-    smoke = f"{CHAIN_DIR}/smoke_{P['RUN_NAME']}"
+
+    For a new configuration this is the test that the stack accepts it at all.
+    Smoke rates have historically overestimated the production rate by a factor of
+    a few, so the suggested N is a floor, not a plan."""
+    # config.SMOKE_DIR, a subdirectory of CHAIN_DIR: throwaway output kept apart
+    # from the production runs rather than beside them under a smoke_ prefix.
+    smoke = f"{SMOKE_DIR}/{P['RUN_NAME']}"
     if os.path.exists(smoke):
         shutil.rmtree(smoke)
+    os.makedirs(SMOKE_DIR, exist_ok=True)
     t0 = time.time()
     r = subprocess.run(_mp_cmd(param, bestfit, covmat, f) +
                        ['-N', str(N), '-o', smoke,
@@ -322,11 +299,9 @@ def smoke_test(P, param, bestfit, covmat, N=300, f=0.5, omp='1', update=50, supe
     elapsed = time.time() - t0
     files = sorted(glob.glob(f'{smoke}/*__*.txt'))
     if r.returncode != 0 or not files:
-        # IN THE EXCEPTION, not a print. launch.rate() and launch.run() both
-        # call this inside contextlib.redirect_stdout(io.StringIO()), so a
-        # printed diagnostic is discarded and the caller sees a bare
-        # RuntimeError with no MontePython output at all. An exception message
-        # survives the redirect; a print does not.
+        # The diagnostic goes IN THE EXCEPTION, not in a print: both callers run
+        # this inside redirect_stdout, which would discard a print and leave a
+        # bare RuntimeError with no MontePython output.
         raise RuntimeError(
             'smoke test failed -- fix before launching anything\n'
             f'  returncode {r.returncode}, {len(files)} chain files\n'
@@ -345,7 +320,8 @@ def smoke_test(P, param, bestfit, covmat, N=300, f=0.5, omp='1', update=50, supe
 
 
 def launch(P, param, bestfit, covmat, N, f=0.5, update=50, superupdate=20, omp='1'):
-    """Detached production launch with the anti-double-launch guard (lesson #50)."""
+    """Detached production launch, refusing to start if MontePython is already
+    running."""
     running = subprocess.run(['pgrep', '-f', 'MontePython.py'],
                              capture_output=True, text=True).stdout
     assert running.strip() == '', \
@@ -449,19 +425,13 @@ def wstats(x, w):
 
 
 def wquant(x, w, q):
-    """Weighted quantile of a chain column.
+    """Weighted quantile of a chain column. ONE implementation, shared by
+    `summarize` and by any cell quoting a derived quantity.
 
-    ONE implementation. Notebooks 03, 04 and 06 each defined a local `wq`, and
-    deleting one of those cells took the helper with it -- which is how the
-    notebook-04 dust cell came to reference a name that no longer existed.
-    `summarize` uses this too, so the summary table and any cell that quotes a
-    derived quantity are computing the same thing.
-
-    Note this is the LINEAR-INTERPOLATION form on the cumulative weight, which
-    is what the papers quote. `_wpct` below is a different estimator -- it
-    expands by integer multiplicity and calls np.percentile -- and is used only
-    inside mp_report. They agree to well under a sampling error; they are not
-    the same function, and neither should be edited to look like the other.
+    This is the LINEAR-INTERPOLATION form on the cumulative weight, which is what
+    the papers quote. `_wpct` below is a DIFFERENT estimator -- integer-multiplicity
+    expansion into np.percentile -- used only inside mp_report. They agree to well
+    under a sampling error; neither should be edited to look like the other.
     """
     x = np.asarray(x, dtype=float)
     i = np.argsort(x)
@@ -499,11 +469,14 @@ def _kde2(ax, x, y, w, color, filled=True, ls='-'):
 
 
 def triangle(runs, params, out=None, thin_to=4000, panel=1.55, label_fs=13, tick_fs=9):
-    """Corner-style triangle. runs: list of (label, stack, columns_dict, color);
-    params: list of (name, latex_label). Per-run column lookup, so runs with
-    different varying sets overlay correctly (missing parameter -> panel skipped
-    for that run). Panels touch (corner convention), share per-parameter limits,
-    and only edge panels carry tick labels."""
+    """Corner-style triangle.
+
+    runs   : (label, stack, columns_dict, color) or (..., dict(filled=, ls=))
+    params : (name, latex_label)
+
+    Column lookup is PER RUN, so runs with different varying sets overlay
+    correctly and a missing parameter simply skips that run's panel. Panels touch,
+    share per-parameter limits, and only edge panels carry tick labels."""
     import matplotlib.pyplot as plt
     from matplotlib.ticker import MaxNLocator
     from matplotlib.lines import Line2D
@@ -612,11 +585,7 @@ def _wpct(x, w, qs):
 
 def summarize(d, cols, names, flags, out=None, fixed=None,
               edge_frac=EDGE_FRAC_QUOTE, label='parameter'):
-    """The posterior summary the papers quote. ONE implementation.
-
-    Notebooks 03, 04 and 06 each carried a copy of this -- the same weighted
-    quantiles, the same edge test written with a bare 0.02, the same if/elif
-    choosing between an interval and a limit. Three copies of the rule that
+    """The posterior summary the papers quote. ONE implementation of the rule that
     decides how every number in the paper is PRESENTED.
 
     BOTH quotes are always computed and always printed:
@@ -625,14 +594,12 @@ def summarize(d, cols, names, flags, out=None, fixed=None,
       95% upper  the 95th percentile
       95% lower  the 5th percentile
 
-    `suggested` records which one the edge test points to, and `quote` is that
-    one, so anything reading the old JSON keys is unchanged. Printing both is
-    deliberate: the threshold is brittle. sigma_A sat at edge_lo = 0.0192 in
-    halpha_aha and 0.0244 in the joint run -- two posteriors agreeing to
-    0.15 sigma -- and flipped from `0.830 +0.393 -0.529` to `< 1.415 (95%)`
-    purely by crossing 0.02. Which to put in the table is a judgement made
+    `suggested` records which one the edge test points to, and `quote` is that one.
+    Printing both is deliberate, because the threshold is brittle: two posteriors
+    agreeing to 0.15 sigma have flipped between an interval and a one-sided limit
+    purely by crossing edge_frac. Which to put in the table is a judgement made
     against the prior-versus-posterior figure, not by a number crossing a
-    threshold, and the notebook should show both so that judgement can be made.
+    threshold, so the notebook must show both.
 
     A further caution the printout carries: the edge fraction is measured
     relative to the PRIOR RANGE, so a deliberately generous box makes the band
@@ -717,15 +684,13 @@ def mp_report(pattern, param_file, strict=0.01, edge_frac=EDGE_FRAC_REPORT,
                  when >1: on a curved ridge the ML point sits far from the
                  marginal bulk (do not quote bestfits as typical values).
       edge       fraction of posterior weight in the outer `edge_frac` of the
-                 prior range, each side. config.EDGE_FRAC_REPORT (5 per cent),
-                 the DIAGNOSTIC band -- NOT config.EDGE_FRAC_QUOTE (2 per cent),
-                 which is the narrower band the quoting rule uses. The two
-                 answer different questions and used to share the name 'edge',
-                 so betastar's occupancy read as 6.3 per cent here and 2.6 per
-                 cent in the summary of the same chain. A flat density puts exactly
-                 edge_frac there; 'WALL?' flags fraction > edge_frac/2, i.e. the
-                 likelihood has NOT closed the tail and the prior is doing the
-                 cutting (the beta* case: 4% within the last 3% of range).
+                 prior range, each side. This is config.EDGE_FRAC_REPORT, the
+                 DIAGNOSTIC band -- NOT config.EDGE_FRAC_QUOTE, the narrower band
+                 the quoting rule uses. The two answer different questions and
+                 will disagree on the same chain, which is why they are named
+                 apart. A flat density puts exactly edge_frac there; 'WALL?'
+                 flags fraction > edge_frac/2, i.e. the likelihood has not closed
+                 the tail and the prior is doing the cutting.
     Plus, once per run:
       correlation pairs with |r| >= corr_min (the ridge list; these directions
                  mix slowly and inflate R-1 of their members); fixed/derived
@@ -762,8 +727,8 @@ def mp_report(pattern, param_file, strict=0.01, edge_frac=EDGE_FRAC_REPORT,
         for n in names:
 
             mu_n, sd_n = wstats(d[:, cols[n]], w)
-            if sd_n < 1e-8 * (abs(mu_n) + 1e-30):      # constant to numerical precision
-                continue                                # (exact-zero test missed last-ulp jitter)
+            if sd_n < 1e-8 * (abs(mu_n) + 1e-30):   # constant to numerical precision;
+                continue                            # an exact-zero test misses ulp jitter
             mus, vs, ws = [], [], []
 
             for s in stacks:
@@ -816,8 +781,8 @@ def mp_report(pattern, param_file, strict=0.01, edge_frac=EDGE_FRAC_REPORT,
     mu = np.average(X, axis=0, weights=w)
     cov = ((X - mu).T * w) @ (X - mu) / w.sum()
     sd = np.sqrt(np.diag(cov))
-    # [FIXED] fixed/derived columns have sd = 0: force their correlations to 0
-    # instead of dividing 0/0 (the spurious 'h -- Omega_m r = +1.00' artifact).
+    # Fixed and derived columns have sd = 0: force their correlations to 0 rather
+    # than dividing 0/0, which produced spurious r = +1.00 pairs.
     sd_safe = np.where(sd > 0, sd, 1.)
     corr = cov / np.outer(sd_safe, sd_safe)
     vm = np.outer(sd > 0, sd > 0)
@@ -901,7 +866,7 @@ def emcee_report(src, names, discard=0, bounds=None, corr_min=0.5):
     print(f'min steps/tau = {(nsteps/tau).min():.0f} (want > 50) | '
           f'max Rhat-1 = {(rhat-1).max():.4f} (optimistic; tau is the arbiter)')
 
-    # [ADDED] covariance (returned; proposal-matrix grade) + guarded correlation
+    # covariance (returned, proposal-matrix grade) + guarded correlation
     cov = np.cov(flat.T)
     sd_all = np.sqrt(np.diag(cov))
     sd_safe = np.where(sd_all > 0, sd_all, 1.)

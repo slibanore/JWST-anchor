@@ -2,23 +2,20 @@
 src/launch.py -- one MCMC launcher, shared by notebooks 03 (UVLF), 04 (Halpha)
 and 06 (joint).
 
-Why this exists: those three notebooks previously duplicated the same ~150
-lines (install modules, write switches, build .param and .covmat, seed, launch,
-monitor). A bug then had to be fixed three times, and twice it was not -- which
-is how chains ended up in one folder under a reused tag with different flags.
-Here every step is written once and driven by a `config.Flags`.
-
 Design rules
 ------------
-1. NOTHING LAUNCHES BY DEFAULT. `run()` returns 'load' unless force=True, so a
+1. NOTHING LAUNCHES BY DEFAULT. run() returns 'load' unless force=True, so
    "run all cells" is always safe.
-2. A TAG IS A COMPLETE DESCRIPTION OF THE CONFIGURATION. Two runs sharing a tag
-   must share every flag; `config.run_guard` enforces it against the manifest.
-   Re-launching with force=True ARCHIVES the existing chains rather than mixing
-   new steps into a folder written by different code.
-3. THE PARAMETER VECTOR HAS ONE SOURCE. `config.varying(flags)` writes the
-   .param file AND dimensions the proposal covmat AND seeds the bestfit, so the
-   three can never disagree.
+2. A TAG IS A COMPLETE DESCRIPTION OF THE CONFIGURATION. config.run_guard
+   enforces it against the manifest. Re-launching with force=True ARCHIVES the
+   existing chains rather than mixing new steps into a folder written by
+   different code.
+3. THE PARAMETER VECTOR HAS ONE SOURCE. config.varying(flags) writes the .param
+   file AND dimensions the proposal covmat AND seeds the bestfit.
+4. EVERY CONSTANT A MODULE READS IS WRITTEN FROM CONFIG. A value that lives only
+   in a committed .data cannot be changed from config, is recorded in no tag and
+   pinned by no test. install() writes all of them; tests/test_conventions.py
+   checks that the set it writes covers the set each module reads.
 """
 from __future__ import annotations
 
@@ -47,17 +44,65 @@ def _set_attr(root: str, name: str, key: str, value) -> None:
     p = f'{root}/{name}/{name}.data'
     s = open(p).read()
     s2, n = re.subn(rf'^{name}\.{key} *=.*$', f'{name}.{key} = {value}', s, flags=re.M)
-    assert n == 1, (f'{name}.data: attribute {key} not found. Is the v2 module '
-                    'installed? (notebook 02 installs it)')
+    assert n == 1, (f'{name}.data: attribute {key} not found. Is the current '
+                    'module installed? (notebook 02 installs it)')
     open(p, 'w').write(s2)
 
 
-def install(flags: C.Flags, verbose: bool = True) -> None:
-    """Copy modules into MontePython if absent, sync data, write the switches.
+# The reference cosmology attribute is spelled differently in each module, so
+# the names are mapped rather than guessed.
+_REFCOSMO_KEYS = {
+    'UVLF_HST_ST_Z21':      ('h_HST', 'Omega_m_HST'),
+    'UVLF_HST_zle8_ST_Z21': ('h_HST', 'Omega_m_HST'),
+    'UVLF_JWST_ST_Z21':     ('h_fid', 'Omega_m_fid'),
+    'HaLF_JWST_Z21':        ('h_ref', 'Omega_m_ref'),
+}
 
-    An installed module is NEVER overwritten -- its .data may carry values
-    filled by hand. The switches ARE rewritten every time, from the flags, so a
-    module left configured by a previous run cannot silently apply here.
+
+def config_constants(name: str) -> dict:
+    """Every .data value config owns for this module that does NOT depend on
+    Flags. Kept as a dict, and separate from the flag-driven switches below, so
+    that a test can compare it against what the module actually reads."""
+    d = {}
+    if name.startswith('UVLF') or name == 'HaLF_JWST_Z21':
+        d.update(kappaUV=C.KAPPA_UV, alpha_accretion=C.ALPHA_ACCRETION,
+                 mag_zp=C.MAG_ZP, rho_crit=C.RHO_CRIT,
+                 sfe_z_piv=C.SFE_Z_PIV, z_piv_sigma=C.Z_PIV,
+                 sigma_MUV_floor=C.SIGMA_MUV_FLOOR,
+                 acc_omegas=C.ACC_OMEGAS, minError=C.MIN_ERROR)
+        h_key, om_key = _REFCOSMO_KEYS[name]
+        d[h_key], d[om_key] = C.DATA_REF_COSMO
+    if name == 'UVLF_HST_zle8_ST_Z21':
+        d['hst_zle8_cut'] = C.HST_ZLE8_CUT
+    if name == 'HaLF_JWST_Z21':
+        d.update(kappa_ha_log=C.KAPPA_HA_LOG,
+                 logsfr_piv_ha=C.LOGSFR_PIV_HA,
+                 logsfr_piv_dust=C.LOGSFR_PIV_DUST, z_piv=C.Z_PIV,
+                 aha_prior_mean=C.A_HA_PRIOR[0], aha_prior_sigma=C.A_HA_PRIOR[1],
+                 aha_prior_z=C.A_HA_PRIOR_Z,
+                 aha_prior_logsfr=C.A_HA_PRIOR_LOGSFR,
+                 dkappa_prior_mean=C.DKAPPA_PRIOR[0],
+                 dkappa_prior_sigma=C.DKAPPA_PRIOR[1])
+    if name == 'BalmerDec_JWST_Z21':
+        d.update(salpeter_shift=C.CHABRIER_TO_SALPETER,
+                 logsfr_piv_dust=C.LOGSFR_PIV_DUST, z_piv=C.Z_PIV,
+                 case_b=C.CASE_B_DECREMENT,
+                 frac_err=C.DEC_FRAC_ERR, sigma_logsfr=C.SIGMA_LOGSFR_DEC,
+                 natt_prior_mean=C.NATT_PRIOR[0],
+                 natt_prior_sigma=C.NATT_PRIOR[1])
+    if name in C.LENSED_IDS:
+        d['minError_lensed'] = C.MIN_ERROR_LENSED
+        d['lensed_ids'] = C.LENSED_IDS[name]
+    return d
+
+
+def install(flags: C.Flags, verbose: bool = True) -> None:
+    """Copy modules into MontePython if absent, sync data, write every constant
+    and switch from config.
+
+    An installed module is NEVER overwritten. The .data values ARE rewritten
+    every time, so a module left configured by a previous run cannot silently
+    apply here.
     """
     for name in C.LIK_NUISANCE:
         src, dst = f'{C.LIK_SRC}/{name}', f'{C.MP_LIK}/{name}'
@@ -74,26 +119,21 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
     exp = C.experiments(flags)
     ids = C.dataset_ids(flags)
     var = set(C.declared(flags))
- 
+
     # ---- sigma(z): which model, and is it live at all ----
     # fixed() pins whichever growth parameter the SOURCE run sampled, so the
-    # pinned name identifies the source's model. This run's flags do not: a
-    # halpha run normalises sigma_z_model away along with dsig.
+    # pinned name identifies the source's model. This run's flags do not.
     _fixed = C.fixed(flags)
     _pinned = [m for m in C.SIGMA_Z_MODELS if C.sigma_z_name(m) in _fixed]
     assert len(_pinned) <= 1, f'two growth parameters pinned at once: {_pinned}'
     # ON when the parameter is SAMPLED or PINNED: the module must evaluate the
-    # z-dependence in both cases. NOT flags.dsig alone -- notebooks 04 and 06
-    # force dsig=False on a pinned backbone, which would silently flatten
-    # sigma(z) while the .param file still declares the inherited parameter.
+    # z-dependence in both cases. Not flags.dsig alone -- a pinned backbone
+    # forces dsig=False, which would silently flatten sigma(z).
     _growth_on = bool(flags.dsig) or bool(_pinned)
     _mod = _pinned[0] if _pinned else flags.sigma_z_model
     if _pinned:
         # A pinned amplitude is meaningless without the form it was fitted
-        # under: sigma_acc through the broken formula is a different model,
-        # not a small error. Manifests written before 2026-08-26 have no
-        # sigma_z_model key; the default agrees with the pinned name, so the
-        # check is vacuous for them and bites only on a real mismatch.
+        # under: sigma_acc through the broken formula is a different model.
         _src = C.source_flag(flags.backbone_from, 'sigma_z_model', _mod)
         assert _src == _mod, (
             f'{flags.backbone_from} pins {C.sigma_z_name(_mod)} but its '
@@ -101,81 +141,61 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
         _brk = C.source_flag(flags.backbone_from, 'sigma_break', 0.0)
     else:
         _brk = flags.sigma_break
- 
+
     for name in exp:
+        # GALLUMI is a different parametrisation with its own conventions;
+        # config owns none of its constants.
+        if not flags.gallumi:
+            for key, val in config_constants(name).items():
+                _set_attr(C.MP_LIK, name, key, val)
+
         if name.startswith('UVLF') or name == 'HaLF_JWST_Z21':
             if not flags.gallumi:
                 _set_attr(C.MP_LIK, name, 'use_dsigma_MUV_dz', _growth_on)
                 _set_attr(C.MP_LIK, name, 'use_mcz',
-                      flags.mcz or 'dlog10Mc_dz' in _fixed)
+                          flags.mcz or 'dlog10Mc_dz' in _fixed)
                 # repr(): the module reads a STRING. str() would write
                 #   name.sigma_z_model = acc
                 # which MontePython execs as a NameError, minutes into a launch.
                 _set_attr(C.MP_LIK, name, 'sigma_z_model',   repr(_mod))
                 _set_attr(C.MP_LIK, name, 'sigma_acc_index', flags.sigma_acc_index)
-                _set_attr(C.MP_LIK, name, 'acc_omegas',      C.ACC_OMEGAS)
-                # The last z_eff of the UV LF, from manifest_01.json. There is no
-                # literal here on purpose: a hardcoded 12.5 is exactly the drift
-                # data_fact exists to prevent.
+                # The last z_eff of the UV LF, from manifest_01.json. No literal
+                # here on purpose: a hardcoded 12.5 is the drift data_fact
+                # exists to prevent.
                 _set_attr(C.MP_LIK, name, 'z_sigma_freeze',  C.z_uvlf_max())
-                # z_piv_sigma and sigma_break belong in THIS branch, not the UVLF
-                # one: the HaLF module reads them too. They were once written only
-                # for the UVLF modules, so a pinned Halpha run evaluated the
-                # inherited slope linearly from z = 5 instead of one-sided above 8.
-                _set_attr(C.MP_LIK, name, 'z_piv_sigma', C.Z_PIV)
+                # sigma_break belongs in THIS branch, not the UVLF one: the HaLF
+                # module reads it too. Written only for the UVLF modules once,
+                # a pinned Halpha run evaluated the inherited slope linearly
+                # from z = 5 instead of one-sided above the break.
                 _set_attr(C.MP_LIK, name, 'sigma_break', _brk)
-                _set_attr(C.MP_LIK, name, 'sfe_z_piv', C.SFE_Z_PIV)
 
         if name.startswith('UVLF'):
             if not flags.gallumi:
                 _set_attr(C.MP_LIK, name, 'use_dustz', flags.dustz)
         if name in ids:
             _set_attr(C.MP_LIK, name, 'dataset_ids', ids[name])
-        # Error floors, written from config rather than left to the committed
-        # .data plus a test. Same reasoning as natt_prior_*: a constant that a
-        # module reads and install does not write is one edit away from drifting,
-        # and the test that catches it only runs if someone runs it. Only the
-        # modules that DECLARE these get them -- the HST modules have no lensed
-        # rows -- because _set_attr asserts the attribute already exists.
-        if name.startswith('UVLF') or name == 'HaLF_JWST_Z21':
-            if not flags.gallumi:
-                _set_attr(C.MP_LIK, name, 'minError', C.MIN_ERROR)
-        if name in C.LENSED_IDS:
-            _set_attr(C.MP_LIK, name, 'minError_lensed', C.MIN_ERROR_LENSED)
-            _set_attr(C.MP_LIK, name, 'lensed_ids', C.LENSED_IDS[name])
         if name in ('HaLF_JWST_Z21', 'BalmerDec_JWST_Z21'):
             _set_attr(C.MP_LIK, name, 'use_rdust', flags.rdust)
         if name == 'BalmerDec_JWST_Z21':
             _set_attr(C.MP_LIK, name, 'use_beta1', flags.b1)
-            # the n_att Gaussian prior lives in config so that widening it has
-            # an effect; it used to sit only in the .data
-            _set_attr(C.MP_LIK, name, 'natt_prior_mean', C.NATT_PRIOR[0])
-            _set_attr(C.MP_LIK, name, 'natt_prior_sigma', C.NATT_PRIOR[1])
-        if name == 'HaLF_JWST_Z21':
-            _set_attr(C.MP_LIK, name, 'data_file', repr(f'{C.DATA_DIR}/HaLF.txt'))
-            _set_attr(C.MP_LIK, name, 'use_aha_prior', flags.aha_prior)
-            _set_attr(C.MP_LIK, name, 'aha_prior_mean', C.A_HA_PRIOR[0])
-            _set_attr(C.MP_LIK, name, 'aha_prior_sigma', C.A_HA_PRIOR[1])
-            _set_attr(C.MP_LIK, name, 'aha_prior_z', C.A_HA_PRIOR_Z)
-            _set_attr(C.MP_LIK, name, 'aha_prior_logsfr', C.A_HA_PRIOR_LOGSFR)
-            # The dkappa Gaussian. Until 2026-08-24 the likelihood applied it
-            # UNCONDITIONALLY with the width living only in the installed .data:
-            # config could not change it, install() did not write it, no test
-            # pinned it and no tag recorded it -- while it was binding on a
-            # parameter the paper reported as a measurement. It is now a switch,
-            # off by default, written from config like every other prior.
-            _set_attr(C.MP_LIK, name, 'use_dkappa_prior', flags.dkappa_prior)
-            _set_attr(C.MP_LIK, name, 'dkappa_prior_mean', C.DKAPPA_PRIOR[0])
-            _set_attr(C.MP_LIK, name, 'dkappa_prior_sigma', C.DKAPPA_PRIOR[1])
-        if name == 'BalmerDec_JWST_Z21':
-            # One file or the other, never both: the two have an identical
-            # 6-column layout, so the module is unchanged and the flag alone
-            # decides which rows it reads.
+            # Per-row published errors. The combined Sandles+Tsujita input
+            # carries them in column 6; the Sandles-only input does not. Without
+            # this the flat rule would be applied to Tsujita's rows, whose
+            # published sigmas span a factor 14, handing a fifth of the sample's
+            # leverage on q to the one object that measures nothing.
+            _set_attr(C.MP_LIK, name, 'use_row_sigma', flags.dec_tsujita)
             _set_attr(C.MP_LIK, name, 'data_file',
                       repr(f'{C.DATA_DIR}/decrement_sandles_tsujita.txt'
                            if flags.dec_tsujita
                            else f'{C.DATA_DIR}/sandles_decrement_data.txt'))
-            
+        if name == 'HaLF_JWST_Z21':
+            _set_attr(C.MP_LIK, name, 'data_file', repr(f'{C.DATA_DIR}/HaLF.txt'))
+            _set_attr(C.MP_LIK, name, 'use_aha_prior', flags.aha_prior)
+            # The dkappa Gaussian is a SWITCH, off by default. Applied
+            # unconditionally it is binding against a posterior of width ~0.15,
+            # so every xi_ion statement was conditioned on an unmentioned prior.
+            _set_attr(C.MP_LIK, name, 'use_dkappa_prior', flags.dkappa_prior)
+
         nu = C.use_nuisance(flags, name)
         extra = [p for p in nu if p not in var]
         assert not extra, (f'{name}: use_nuisance names {extra}, which the '
@@ -193,23 +213,18 @@ def _pin_fixed(param_path: str, values: dict) -> None:
     """Rewrite declared-but-fixed parameters to sigma = 0 at a given value.
 
     MontePython treats proposal sigma = 0 as 'do not sample'. The parameter is
-    still visible to the likelihood through data.mcmc_parameters, which is
-    exactly what the Halpha sector needs: the backbone enters SFR(Mh,z) but is
-    not refitted from Halpha data.
+    still visible to the likelihood through data.mcmc_parameters, which is what
+    the Halpha sector needs: the backbone enters SFR(Mh,z) but is not refitted
+    from Halpha data.
     """
     txt = open(param_path).read()
     for name, val in values.items():
-        # tolerant of trailing whitespace or a trailing comment: the strict
-        # "...\]$" form failed on lines write_param_file emits with either,
-        # and reported them as "not declared" although they were
+        # tolerant of trailing whitespace or a trailing comment
         pat = rf"^data\.parameters\['{re.escape(name)}'\] *= *\[[^\]]*\].*$"
         rep = (f"data.parameters['{name}'] = [{val:.6g}, None, None, 0, 1, "
                "'nuisance']")
         txt, n = re.subn(pat, rep, txt, flags=re.M)
         if n != 1:
-            # report what is actually known -- that the PATTERN did not match --
-            # rather than asserting something about the file. The earlier
-            # message said 'not declared' for lines that were declared.
             cand = [l for l in txt.splitlines() if f"'{name}'" in l]
             raise AssertionError(
                 f'{name}: pattern matched {n} lines in {param_path}\n'
@@ -218,38 +233,57 @@ def _pin_fixed(param_path: str, values: dict) -> None:
     open(param_path, 'w').write(txt)
 
 
+def declared_block(flags):
+    """The parameters write_param_file must declare BEYOND the backbone block.
+
+    Everything config declares: sampled, pinned at a source chain's medians, or
+    pinned at a config literal. Two kinds reach the .param ONLY through here and
+    would otherwise be silently absent, leaving _pin_fixed nothing to rewrite
+    and killing the run at launch:
+
+      INHERITED  dsigma_MUV_dz, dlog10Mc_dz -- in neither BACKBONE_PARS nor
+                 varying(), so they arrive through fixed()
+      LITERAL    p_Ha under fix_pHa -- in neither, so it arrives through
+                 pinned_literals()
+
+    A pure function of config, with no MontePython or CLASS import, so
+    tests/test_conventions.py can lift and call it on a fresh clone.
+    """
+    return {k: v for k, v in C.declared(flags).items()
+            if flags.gallumi or k not in C.BACKBONE_PARS}
+
+
 def write_inputs(flags: C.Flags, tag: str, seed_from=None,
                  verbose: bool = True) -> tuple:
     """Write the three MontePython inputs from a single parameter dict.
 
     seed_from: tag, or LIST of tags, of converged runs whose posterior MEDIANS
     seed the start point for the parameters they share with this one. Medians
-    rather than best fits, because several parameters here are prior-edge piled
-    and their best-fit sample is not representative. With a list, later tags
-    override earlier ones -- the joint fit seeds the backbone from the UVLF run
-    and the line block from the Halpha run. Seeding only shortens burn-in; it
-    cannot bias a converged chain.
+    rather than best fits, because several parameters are prior-edge piled and
+    their best-fit sample is not representative. With a list, later tags
+    override earlier ones. Seeding only shortens burn-in; it cannot bias a
+    converged chain.
+
+    A run seeded from, or PINNED to, a chain fitted under different frozen
+    conventions is a different model: run_guard checks the conventions block of
+    the source manifest for exactly that reason.
     """
     var = C.varying(flags)          # sampled
-    fix = C.fixed(flags)            # declared but held at sigma = 0
+    fix = C.fixed(flags)            # declared, pinned at the SOURCE chain's medians
+    lit = C.pinned_literals(flags)  # declared, pinned at a LITERAL from config
     param = f'{C.ANALYSIS_DIR}/{tag}.param'
-    # write_param_file always emits the backbone block for case='astro'; that is
-    # what we want -- the likelihood needs those parameters declared. Whether
-    # they are SAMPLED is then decided by _pin_fixed below.
-    # extra_pars must carry the FIXED block too, not just the sampled one:
-    # write_param_file emits BACKBONE_PARS automatically, but an inherited
-    # dsigma_MUV_dz (or dlog10Mc_dz) is in neither BACKBONE_PARS nor varying(),
-    # so without this it is never declared and _pin_fixed has nothing to pin.
-
-    # GALLUMI replaces the backbone parametrisation wholesale, and three of its
-    # names (alphastar, betastar, sigma_MUV) collide with BACKBONE_PARS under
-    # DIFFERENT boxes. Suppress the automatic ASTRO block and pass the whole
-    # declared set through extra_pars, so varying() alone dimensions the
-    # .param, the covmat and the bestfit -- design rule 3.
+    # extra_pars must carry the FIXED block too: write_param_file emits
+    # BACKBONE_PARS automatically, but an inherited dsigma_MUV_dz or
+    # dlog10Mc_dz is in neither BACKBONE_PARS nor varying(), so without this it
+    # is never declared and _pin_fixed has nothing to pin.
+    #
+    # GALLUMI replaces the backbone wholesale, and three of its names collide
+    # with BACKBONE_PARS under DIFFERENT boxes. Suppress the automatic ASTRO
+    # block there and pass the whole declared set through extra_pars, so
+    # varying() alone dimensions the .param, the covmat and the bestfit.
     mt.write_param_file(param, case='astro', experiments=C.experiments(flags),
                         astro_pars={} if flags.gallumi else None,
-                        extra_pars={k: v for k, v in {**fix, **var}.items()
-                                    if flags.gallumi or k not in C.BACKBONE_PARS})
+                        extra_pars=declared_block(flags))
     if fix:
         src_tag = flags.backbone_from
         d0, c0 = load(src_tag, allow_archive=True)
@@ -266,19 +300,26 @@ def write_inputs(flags: C.Flags, tag: str, seed_from=None,
             print(f'backbone FIXED at the {src_tag} posterior medians:')
             for k, v in pinned.items():
                 print(f'    {k:18s} = {v:+.4f}')
+    if lit:
+        # A literal from config, not a chain median: no source run has to exist.
+        _pin_fixed(param, lit)
+        if verbose:
+            for k, v in lit.items():
+                print(f'{k} HELD at the config value {v:+.4f} '
+                      f'(Flags.fix_pHa; the tag records it)')
     txt = open(param).read()
     # A switchable parameter must be DECLARED when it is sampled OR pinned --
-    # the likelihood reads it either way. Testing only `k in var` reported a
-    # legitimately inherited dsigma_MUV_dz as a flags/param disagreement.
-    for k in ('r_dust', 'beta1', 'dsigma_MUV_dz', 'dlog10Mc_dz'):
-        want = k in var or k in fix
+    # the likelihood reads it either way.
+    for k in ('r_dust', 'beta1', 'dsigma_MUV_dz', 'dlog10Mc_dz', 'p_Ha'):
+        want = k in var or k in fix or k in lit
         assert (f"data.parameters['{k}']" in txt) == want, (
             f'{k}: declared={f"data.parameters[{k!r}]" in txt} but '
-            f'sampled={k in var}, pinned={k in fix}')
+            f'sampled={k in var}, pinned={k in fix or k in lit}')
     assert "data.cosmo_arguments['output'] = 'mPk'" in txt, \
         '.param file has no mPk output -- CLASS would compute no power spectrum'
 
-    assert not (set(var) & set(fix)), 'a parameter cannot be both sampled and fixed'
+    assert not (set(var) & (set(fix) | set(lit))), \
+        'a parameter cannot be both sampled and pinned'
     covmat = f'{C.ANALYSIS_DIR}/{tag}.covmat'
     np.savetxt(covmat, np.diag([v[3]**2 for v in var.values()]),
                header=','.join(var))
@@ -361,17 +402,13 @@ def rate(P, param, bestfit, covmat, n_lo: int = 60, n_hi: int = 400) -> float:
     """Seconds per step, with the fixed startup cost REMOVED.
 
     A single short run gives elapsed/N, which for small N is dominated by
-    startup -- CLASS initialisation plus each likelihood's __init__ (halo mass
-    tables, undusting, node construction), of order 20 s. Two runs and a finite
-    difference cancel the constant exactly:
+    startup -- CLASS initialisation plus each likelihood's __init__ -- of order
+    20 s. Two runs and a finite difference cancel the constant exactly:
 
         s_per_step = (t(n_hi) - t(n_lo)) / (n_hi - n_lo)
 
     n_lo and n_hi must be far enough apart that the DIFFERENCE is well above
-    timing noise. With n_lo=10, n_hi=60 the difference was ~1 s and the method
-    returned 0.015 s/step against a true ~0.12 -- worse than the naive estimate
-    it was meant to fix. The defaults below put ~40 s of sampling into the
-    difference, and the assertion refuses to return a number built on noise.
+    timing noise; the assertion refuses to return a number built on noise.
     """
     t = []
     for n in (n_lo, n_hi):
@@ -398,9 +435,9 @@ def run(flags: C.Flags, force: bool = False, target_hours: float = 8.0,
 
     Returns (mode, tag, procs_or_None). mode is 'load' or 'launch'.
 
-    launch_if_absent=True (default) means a first run on an empty folder starts
-    without needing force=True, so a fresh clone works with "run all cells".
-    force=True on a POPULATED folder archives the existing chains first.
+    launch_if_absent=True means a first run on an empty folder starts without
+    force=True, so a fresh clone works with "run all cells". force=True on a
+    POPULATED folder archives the existing chains first.
     """
     tag = C.make_tag(flags)
     mode = C.run_guard(tag, flags, force=force, launch_if_absent=launch_if_absent)
