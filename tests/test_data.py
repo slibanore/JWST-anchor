@@ -88,7 +88,7 @@ def test_half_datasets_and_cut():
     assert a.shape[1] == 8
     assert len(a) == REG['half_points'], len(a)
     assert set(np.unique(a[:, 7]).astype(int)) == {1, 2}
-    assert a[:, 3].max() <= 43.0 + 1e-9, (
+    assert a[:, 3].max() <= C.LOGL_MAX + 1e-9, (
         'a row above the AGN-contamination cut survived')
     # MAGNIF (dataset 2) is the ONLY source of the faint end
     faint = a[a[:, 3] < 41.5]
@@ -199,3 +199,98 @@ if __name__ == '__main__':
         fn()
         print('PASS', fn.__name__)
     print(f'\n{len(fns)} data tests passed')
+
+# ------------------------------------------------- decrement, Tsujita variant
+def test_decrement_tsujita_combined():
+    """The dec_tsujita input: Sandles verbatim, then the usable Tsujita rows,
+    each carrying its PUBLISHED error in column 6.
+
+    Column 6 is what BalmerDec_JWST_Z21 reads when use_row_sigma is on. Zero
+    means "use the flat rule", so the Sandles block must be zero throughout and
+    the Tsujita block must not be -- otherwise the published errors, which span
+    a factor 14, are silently replaced by a single flat fraction.
+    """
+    p = f'{D}/decrement_sandles_tsujita.txt'
+    if not os.path.exists(p):
+        return                       # optional input; built by notebook 01
+    a = np.loadtxt(p)
+    assert a.shape[1] == 7, 'expected z logSFR D_lo D_hi D flag sig_logD'
+    assert len(a) == REG['decrement_points_tsujita'], len(a)
+    sand = np.loadtxt(_need('sandles_decrement_data.txt'))
+    n_s = len(sand)
+    assert np.allclose(a[:n_s, :6], sand), 'the Sandles block is not verbatim'
+    assert np.all(a[:n_s, 6] == 0.), 'a Sandles row carries a per-row sigma'
+    tsu = a[n_s:]
+    assert np.all(tsu[:, 5] == 5), 'an excluded Tsujita row reached the input'
+    assert np.all(tsu[:, 6] > 0.), 'a Tsujita row carries no published sigma'
+    assert np.all(tsu[:, 4] >= C.CASE_B_DECREMENT), (
+        'a row below Case B survived: the model has A_Ha >= 0, so D >= R_0, and '
+        'such a row is unreachable at any parameter value')
+    # beta1 freezes at z_dec_max, which the Tsujita block must not move
+    assert tsu[:, 0].max() < sand[:, 0].max(), 'Tsujita extends z_dec_max'
+
+
+def test_decrement_tsujita_provenance():
+    """The provenance file keeps every row the paper publishes, with the reason
+    each excluded one was dropped recorded in the flag."""
+    p = f'{D}/decrement_tsujita25.txt'
+    if not os.path.exists(p):
+        return
+    a = np.loadtxt(p)
+    assert a.shape[1] == 10, (
+        'expected z logSFR D_lo D_hi D flag pair sig_logD logSFR_nonpara dlogsfr_sfh')
+    assert len(a) == 23, 'Tsujita+25 Table 2 has 23 rows'
+    flags = a[:, 5].astype(int)
+    assert set(np.unique(flags)) <= {5, 6, 7}
+    assert int((flags == 6).sum()) == 5, 'the authors exclude five rows'
+    assert int((flags == 7).sum()) == 1, 'one row is excluded here (A_V < 0)'
+    # the SFH systematic is carried in RAW dex, never propagated through the dust
+    # law: that needs q and n_att, and a data file must not depend on a posterior
+    assert np.allclose(a[:, 9], a[:, 8] - a[:, 1], atol=1e-3), (
+        'dlogsfr_sfh must be the raw difference of the two SFR columns')
+
+
+def test_ratio_calibration_range_matches_the_sample():
+    """config.R3R2_SFRRANGE and R3R2_ZRANGE must bound the FITTED sample.
+
+    Both are hard clips applied every time the forecast evaluates the oxygen
+    lines, and R3 carries a quadratic term, so a clip set wider than the data
+    lets the polynomial accelerate before it holds. That failure is invisible:
+    it produces a plausible plateau, not an error. R3R2_SFRRANGE was (-1.5, 2.5)
+    while the sample started at -0.94.
+    """
+    import pandas as pd
+    from scipy.interpolate import PchipInterpolator
+    d = _nak()
+    bp = f'{D}/Beta_parameters.txt'
+    if not os.path.exists(bp):
+        return
+    b = np.loadtxt(bp, unpack=True)
+    bi, dbi, zmax = PchipInterpolator(b[0], b[1]), PchipInterpolator(b[0], b[2]), float(b[0][-1])
+
+    def auv(z, M):                       # same expression as the UVLF modules
+        if z < 2.5 or not np.isfinite(M):
+            return 0.
+        zz = min(z, zmax) if C.BASELINE_UVLF.dustz else z
+        if z > zmax and not C.BASELINE_UVLF.dustz:
+            return 0.
+        beta = (dbi(zz) * (M + 19.5) + bi(zz) if M < -19.5 else
+                (bi(zz) + 2.33) * np.exp((dbi(zz) * (M + 19.5)) / (bi(zz) + 2.33)) - 2.33)
+        return max(0., 4.54 + 0.2 * np.log(10) * (2.07**2) * (0.34**2) + 2.07 * beta)
+
+    lsfr = np.array([(C.MAG_ZP - (m - auv(z, m))) / 2.5 + np.log10(C.KAPPA_UV)
+                     if np.isfinite(m) else np.nan for z, m in zip(d.z, d.muv)])
+    sel = ((d.agn == 0) & (d.muv_lim == 0) & np.isfinite(lsfr) & d.r3.notna()).to_numpy()
+    lo, hi = C.R3R2_SFRRANGE
+    smin, smax = lsfr[sel].min(), lsfr[sel].max()
+    assert lo <= smin and hi >= smax, (
+        f'R3R2_SFRRANGE {C.R3R2_SFRRANGE} does not contain the sample '
+        f'[{smin:.3f}, {smax:.3f}]')
+    assert smin - lo < 0.15 and hi - smax < 0.15, (
+        f'R3R2_SFRRANGE {C.R3R2_SFRRANGE} is wider than the sample '
+        f'[{smin:.3f}, {smax:.3f}]: the ratio polynomials would be evaluated '
+        'where nothing was fitted')
+    zlo, zhi = C.R3R2_ZRANGE
+    zs = d.z.to_numpy()[sel]
+    assert abs(zs.min() - zlo) < 0.15 and abs(zs.max() - zhi) < 0.15, (
+        f'R3R2_ZRANGE {C.R3R2_ZRANGE} vs sample [{zs.min():.3f}, {zs.max():.3f}]')
