@@ -1,46 +1,42 @@
-# UVLF_HST_zle8_ST_Z21: constants. rho_crit/MpcToKm/yrTos/alpha_accretion are ZEUS21-V2 values
-# (z21_step0B-certified); ST constants identical between GALLUMI and zeus21 v2.
+# UVLF_HST_zle8_ST_Z21: constants. rho_crit / MpcToKm / yrTos / alpha_accretion are the
+# zeus21-v2 values; the ST constants are identical between GALLUMI and zeus21.
+# Every use_* switch and every constant config owns is REWRITTEN AT LAUNCH by
+# src/launch.install(); the committed values are the config defaults.
 UVLF_HST_zle8_ST_Z21.c = 299792.458
 UVLF_HST_zle8_ST_Z21.rho_crit = 276932671674.0864
 UVLF_HST_zle8_ST_Z21.kappaUV = 1.15e-28
 UVLF_HST_zle8_ST_Z21.MpcToKm = 3.086e19
 UVLF_HST_zle8_ST_Z21.yrTos = 3.154e7
 UVLF_HST_zle8_ST_Z21.alpha_accretion = 0.79
+UVLF_HST_zle8_ST_Z21.mag_zp = 51.63
 UVLF_HST_zle8_ST_Z21.AST = 0.3222
 UVLF_HST_zle8_ST_Z21.aST = 0.707
 UVLF_HST_zle8_ST_Z21.pST = 0.3
 UVLF_HST_zle8_ST_Z21.deltaST = 1.686
+# the frame the published LFs are quoted in = config.DATA_REF_COSMO
 UVLF_HST_zle8_ST_Z21.h_HST = 0.7
 UVLF_HST_zle8_ST_Z21.Omega_m_HST = 0.3
-# nuisance list; REWRITTEN AT LAUNCH from config.use_nuisance()
-UVLF_HST_zle8_ST_Z21.use_nuisance = ['alphastar', 'betastar', 'dlog10epsstardz', 'dsigma_MUV_dz', 'log10_Mc', 'log10_epsstar', 'sigma_MUV']
+UVLF_HST_zle8_ST_Z21.use_nuisance = ['alphastar', 'betastar', 'log10_epsstar', 'dlog10epsstardz', 'log10_Mc', 'sigma_MUV']
 
-# The use_* switches and dataset_ids are REWRITTEN AT LAUNCH by
-# src/launch.install() from config.Flags. The values below are neutral
-# defaults: a committed file must never assert one run's configuration.
-# switches Mc(z); rewritten at launch from config.Flags
-# error floor on Phi (blank field; no lensed rows in this module)
-# minError / minError_lensed / lensed_ids are REWRITTEN AT LAUNCH from
-# config.MIN_ERROR, config.MIN_ERROR_LENSED and config.LENSED_IDS.
 UVLF_HST_zle8_ST_Z21.minError = 0.20
 
-# if True, above z = 8 undust data with beta(z>8) = beta(z=8) https://arxiv.org/abs/2207.14808
-# if False, no dust correction at z > 8
+# if True, above z = 8 undust with beta(z>8) = beta(z=8); if False, no
+# correction there (the beta tabulation ends at z = 8).
 UVLF_HST_zle8_ST_Z21.use_dustz = False
-
 UVLF_HST_zle8_ST_Z21.use_mcz = False
-
 UVLF_HST_zle8_ST_Z21.use_dsigma_MUV_dz = False
-# 0 = linear sigma(z) about z_piv_sigma; > 0 = one-sided above
-# that redshift. Rewritten at launch from config.Flags.
-UVLF_HST_zle8_ST_Z21.sigma_break = 0.0
-UVLF_HST_zle8_ST_Z21.sfe_z_piv = 5.
 
+# 0 = linear sigma(z) about z_piv_sigma; > 0 = one-sided above that redshift.
+UVLF_HST_zle8_ST_Z21.sigma_break = 0.0
+# epsilon_*(z) and Mc(z) pivot = config.SFE_Z_PIV = zeus21 AstroParams._zpivot
+UVLF_HST_zle8_ST_Z21.sfe_z_piv = 8.
 UVLF_HST_zle8_ST_Z21.z_piv_sigma = 5.0
 UVLF_HST_zle8_ST_Z21.sigma_MUV_floor = 0.05
 
-# sigmaMUV redshift evolution
-UVLF_HST_zle8_ST_Z21.sigma_z_model = 'broken'
+UVLF_HST_zle8_ST_Z21.sigma_z_model = 'acc'
 UVLF_HST_zle8_ST_Z21.sigma_acc_index = 1.0
 UVLF_HST_zle8_ST_Z21.z_sigma_freeze = 12.5
 UVLF_HST_zle8_ST_Z21.acc_omegas = (0.3099, 9.1e-05, 0.69001)
+
+# redshift cut of the HST compilation = config.HST_ZLE8_CUT
+UVLF_HST_zle8_ST_Z21.hst_zle8_cut = 8.5

@@ -1,26 +1,42 @@
 # BalmerDec_JWST_Z21: cosmology-free decrement likelihood settings.
-# salpeter_shift = CHABRIER_TO_SALPETER (frozen modeling_tools convention).
-# MUST equal config.CHABRIER_TO_SALPETER; tests/test_conventions.py checks it.
-BalmerDec_JWST_Z21.salpeter_shift = 0.2
-# data_file: rewritten to the absolute JWST_DIR path by the step5 installer cell
-# data_file and the use_* switches are REWRITTEN AT LAUNCH by
-# src/launch.install() from config.Flags.
+# Every value below is REWRITTEN AT LAUNCH by src/launch.install() from
+# config.py. The committed values are the config defaults, so a fresh clone is
+# consistent, and tests/test_conventions.py pins the two files together.
+
+# Ha-sector conventions. MUST equal config.CHABRIER_TO_SALPETER,
+# config.LOGSFR_PIV_DUST, config.Z_PIV, config.CASE_B_DECREMENT.
+BalmerDec_JWST_Z21.salpeter_shift  = 0.2
+BalmerDec_JWST_Z21.logsfr_piv_dust = 1.0
+BalmerDec_JWST_Z21.z_piv           = 5.0
+BalmerDec_JWST_Z21.case_b          = 2.86
+
 BalmerDec_JWST_Z21.data_file = 'REWRITTEN_AT_LAUNCH'
 
+# Fractional error on D for rows carrying no published uncertainty (the
+# digitized Sandles+24 rows). Validated against Sandles+24 Sec. 3: with 0.20,
+# exactly two of the 22 sub-Case-B rows fall >2 sigma below 2.86, which is the
+# number they report. = config.DEC_FRAC_ERR.
 BalmerDec_JWST_Z21.frac_err = 0.2
-BalmerDec_JWST_Z21.natt_prior_mean  = 1.08     # R_V = 4.05, Calzetti
-BalmerDec_JWST_Z21.natt_prior_sigma = 0.45     # covers R_V = 3.1-16.4 at ~2 sigma
+
+# Uncertainty on each galaxy's own logSFR, propagated through the dust law
+# inside the likelihood. Sandles+24 quote a median 0.3 dex. Carried as its own
+# term rather than absorbed into frac_err because the induced scatter scales
+# with the sampled q. = config.SIGMA_LOGSFR_DEC.
+BalmerDec_JWST_Z21.sigma_logsfr = 0.3
+
+# = config.NATT_PRIOR. Moved from the Calzetti pair (1.08, 0.45) to Cardelli+89
+# when the Paper I baselines adopted fix_natt: NATT_FIXED is NATT_PRIOR[0], so
+# with n_att held there the prior term is identically zero.
+BalmerDec_JWST_Z21.natt_prior_mean  = 1.177    # Cardelli+89 Galactic, R_V = 3.1
+BalmerDec_JWST_Z21.natt_prior_sigma = 0.25
 BalmerDec_JWST_Z21.use_nuisance = ['A1_dust', 'q_dust', 'r_dust', 'beta1', 'n_att', 'sigma_A']
 
 # use_rdust switches r_dust, the redshift trend of the Halpha attenuation.
-# It was use_alpha2 while the parameter was alpha2; both names are retired.
-# Rewritten at launch from config.Flags.rdust.
 BalmerDec_JWST_Z21.use_rdust = True
 BalmerDec_JWST_Z21.use_beta1 = True
 
 # use_row_sigma: read a per-row sigma(log10 D) from column 6 of the data file
-# wherever it is > 0, falling back to the flat flag rule where it is 0.
-# Rewritten at launch from config.Flags.dec_tsujita: the combined
-# Sandles+Tsujita input carries published errors, the Sandles-only input does
-# not. FALSE keeps the historical behaviour exactly.
+# wherever it is > 0, falling back to the flat rule where it is 0. Written at
+# launch from config.Flags.dec_tsujita: the combined Sandles+Tsujita input
+# carries published errors, the Sandles-only input does not.
 BalmerDec_JWST_Z21.use_row_sigma = False

@@ -1,15 +1,25 @@
 ########################################################################
-# UVLF_JWST_ST_Z21 -- Zeus21-v2-native JWST-era UVLF likelihood
+# UVLF_JWST_ST_Z21 -- zeus21-v2-native JWST-era UVLF likelihood
 # (Donnan+24 z=9-12.5, Bouwens+22 HFF lensed z~3.8/4.9, GLIMPSE z~7).
-# loglkl is VERBATIM the certified UVLF_JWST_ST_model1 loop (per-row AP shells,
-# round(z,10) node keys, dV/dz-weighted GL averaging -- reproduced the chain
-# -lnL to the last digit in the xcheck) with only the backbone call swapped.
-# __init__ is REBUILT (the installed original was not available verbatim):
-# undusting follows the HST modules' certified block, applied at z_eff; GL
-# nodes use the 2/3-node rule (dz<=1.01 -> 2). ONE-TIME VERIFICATION REQUIRED:
-# diff the processed self.UVLF_JWST + row_nodes against the old installed
-# module before first launch (step2 harness does this if the old tree is
-# reachable; otherwise paste the old __init__ data-prep block).
+#
+# HOW EACH DATASET IS COMPARED TO THE MODEL. The right quantity is the model
+# weighted by dV/dz x completeness(z). That reduces to a flat dV/dz average when
+# the selection is near-uniform across the window, and to a single node at the
+# authors' effective redshift when it is peaked:
+#   dset 1 Donnan+24  photometric bins of dz = 1 (2 for the top bin) with
+#                     completeness already in V_max -> volume-averaged, 2-node
+#                     Gauss-Legendre for dz <= 1.01, else 3.
+#   dset 2 Bouwens+22 dropout selection over 2.5 < z < 5.0 and 4.0 < z < 6.0,
+#                     strongly peaked; the authors quote <z> = 3.8 and 4.9
+#                     -> single node at z_eff.
+#   dset 3 GLIMPSE    F090W dropout over 6 < z < 9 peaked near 7; a flat volume
+#                     average sits at <z> ~ 7.4 and would bias the comparison
+#                     ~0.08 dex low -> single node at z_eff = 7.0.
+# The window edges are carried for the Alcock-Paczynski shell, which uses the
+# full selection volume in every case.
+#
+# SELF-CONTAINED, and every convention comes from the .data file, written at
+# launch from config.py. Nothing here is a literal.
 ########################################################################
 
 from likelihood_class import Likelihood
@@ -32,25 +42,20 @@ class UVLF_JWST_ST_Z21(Likelihood):
         self.points, self.weights = np.polynomial.legendre.leggauss(25)
 
         # 8 columns: z_eff z1 z2 MUV width Phi err dset(1=Donnan,2=B22,3=GLIMPSE)
-        # NOTE a local `minError = 0.2` sat here until 2026-08-24. It was DEAD --
-        # the floor below reads self.minError from the .data -- but it looked
-        # authoritative, and the convention test greps for `self.minError\w*`
-        # so it could not see it. The floors come from config via install().
         self.UVLF_JWST = np.loadtxt(data.path["data"] + "/UVLF/UVLF_JWST.txt")
 
-        # dataset selection (lensed flag): 1 = Donnan blank-field, 2 = Bouwens+22
-        # HFF LENSED, 3 = GLIMPSE LENSED. dataset_ids comes from the .data file.
-        # Filtering HERE -- before the error floor, the undusting and the GL node
-        # build -- keeps every downstream array consistent by construction.
+        # Dataset selection. Filtering HERE -- before the error floor, the
+        # undusting and the node build -- keeps every downstream array
+        # consistent by construction.
         _keep = np.isin(self.UVLF_JWST[:, 7].astype(int), self.dataset_ids)
         assert _keep.sum() > 0, "dataset_ids selects no UVLF_JWST rows"
         self.UVLF_JWST = self.UVLF_JWST[_keep]
 
-        # Per-dataset error floor. The LENSED sets (2 = Bouwens+22 HFF,
-        # 3 = GLIMPSE) carry published errors that OMIT the magnification-map
-        # systematic -- B22 say so for their Table 4, and Atek+26 quote
-        # identical errors for three lensing models differing by up to 0.38 dex.
-        # minError_lensed is the 1-sigma equivalent of that measured spread.
+        # Per-dataset error floor. The LENSED sets carry published errors that
+        # OMIT the magnification-map systematic: B22 say so for their Table 4,
+        # and Atek+26 quote identical errors for three lensing models differing
+        # by up to 0.38 dex. minError_lensed is the 1-sigma equivalent of that
+        # measured spread, rounded up.
         _floor = np.where(np.isin(self.UVLF_JWST[:, 7].astype(int), self.lensed_ids),
                           self.minError_lensed, self.minError)
         self.UVLF_JWST[:, 6] = np.maximum(_floor * self.UVLF_JWST[:, 5],
@@ -63,7 +68,7 @@ class UVLF_JWST_ST_Z21(Likelihood):
         self.dbetadMUVinterp = PchipInterpolator(betadata[0], betadata[2])
         self.zmax_beta = float(betadata[0][-1])
 
-        # undusting at z_eff -- same certified block as the HST modules, JWST columns
+        # Undusting at z_eff, the same block as the HST modules.
         dust_corr, bin_corr, LF_corr = [], [], []
         for item in self.UVLF_JWST:
             z, MUV, bin_width = item[0], item[3], item[4]
@@ -77,11 +82,8 @@ class UVLF_JWST_ST_Z21(Likelihood):
         self.UVLF_JWST[:, 5] *= np.array(LF_corr)
         self.UVLF_JWST[:, 6] *= np.array(LF_corr)
 
-        # GL nodes per row: Donnan (dset==1) is volume-averaged over its [z1,z2]
-        # window (2-node GL for dz<=1.01, else 3-node); EVERY other dataset is
-        # evaluated at a single node z_eff (B22 dset=2; GLIMPSE dset=3 in the
-        # step1-produced file -- its own evaluation flag forbids flat-volume
-        # averaging over the wide 6<z<9 window).
+        # Gauss-Legendre nodes per row: see the header for which datasets are
+        # volume-averaged and why.
         self.row_nodes, self.row_glw = [], []
         for r in self.UVLF_JWST:
             z_eff, z1, z2, dset = r[0], r[1], r[2], int(r[7])
@@ -110,26 +112,26 @@ class UVLF_JWST_ST_Z21(Likelihood):
     def AUV(self, z, MUV):
         """Overzier+11 IRX-beta attenuation, applied to UNDUST the data.
 
-        The beta tabulation (Bouwens+14 Table 3) ends at z = 8. Two treatments:
+        The middle term is the log-normal moment correction for the scatter in
+        beta at fixed MUV: it is worth 0.228 mag and moves the slope at which the
+        correction vanishes from beta = -2.193 to -2.303.
 
-        use_dustz = False  no correction above z = 8. With JWST-era data to z = 12.5 
-            it makes the treatment DISCONTINUOUS -- the model predicts intrinsic M_UV and is
-            compared against undusted data below the cut and attenuated data above it.
-
-        use_dustz = True   set beta(z > 8) = beta(z=8) as in https://arxiv.org/abs/2207.14808 
+        The beta tabulation (Bouwens+14 Table 3) ends at z = 8.
+        use_dustz = False leaves the data uncorrected above it, which makes the
+        treatment discontinuous where the JWST-era bins are; use_dustz = True
+        sets beta(z > 8) = beta(z = 8).
         """
         if z < 2.5:
             return 0.0
         if z > self.zmax_beta:
             if not self.use_dustz:
                 return 0.0
-            beta = self.betaAverage(self.zmax_beta, MUV) 
+            beta = self.betaAverage(self.zmax_beta, MUV)
         else:
             beta = self.betaAverage(z, MUV)
         sigmabeta = 0.34
         return max(0.0, 4.54 + 0.2 * np.log(10) * (2.07**2) * (sigmabeta**2)
-                   + 2.07 * beta)  # Overzier 2011
-
+                   + 2.07 * beta)
 
     def rcomoving(self, z, Omega_m, h):
         return (self.c * self.integrator(
@@ -143,53 +145,50 @@ class UVLF_JWST_ST_Z21(Likelihood):
         return sub * np.dot(f(sub * self.points + add), self.weights)
 
     def dVdz(self, z, Omega_m, h):
-        # comoving volume element (constant prefactors omitted -- cancel in the
-        # normalized weighted averages below)
+        """Comoving volume element; constant prefactors cancel in the
+        normalized weighted averages below."""
         return (self.rcomoving(z, Omega_m, h) ** 2
                 / np.sqrt(Omega_m * np.power(1 + z, 3) + 1.0 - Omega_m))
 
-    # ===== Zeus21-v2 backbone: verbatim duplication, certified by z21_step0B =====
-    # Conventions (Z21, NOT GALLUMI): alphastar/betastar SIGN-FLIPPED
-    # (fstar ~ 1/[(M/Mc)^-alpha + (M/Mc)^-beta], vanilla alpha=+0.5, beta=-0.5);
-    # eps(z) = 10^log10_epsstar * 10^(dlog10epsstardz*(z-8)), pivot z=8 FIXED;
-    # Mc(z) OPTIONAL (use_mcz); SFR = Mhdot_exp * fstar * fduty. NO Q, NO growth factors,
-    # NO per-step sigma pass -- the astro evaluation is pure numpy.
+    # ===== zeus21-v2 backbone: verbatim duplication of sfrd.py / cosmology.py =
+    # Conventions are Z21, NOT GALLUMI: alphastar/betastar are SIGN-FLIPPED,
+    # with fstar ~ 1/[(M/Mc)^-alpha + (M/Mc)^-beta]. eps(z) and Mc(z) pivot at
+    # self.sfe_z_piv, which config sets to zeus21's own AstroParams._zpivot.
+    # SFR = Mhdot_exp * fstar * fduty; no Q, no growth factors, no per-step
+    # sigma pass -- the astro evaluation is pure numpy.
 
     def Matom(self, z):
-        # sfrd.py v2 verbatim
         return 3.3e7 * pow((1. + z) / 21., -3. / 2)
 
     def Hub_invyr(self, cosmo, z):
-        # cosmology.py v2: analytic H(z) incl. radiation, then KmToMpc*yrTos
         Hkms = cosmo.h() * 100. * np.sqrt(cosmo.Omega_m() * pow(1. + z, 3)
                + cosmo.Omega_r() * pow(1. + z, 4) + cosmo.Omega_Lambda())
         return Hkms / self.MpcToKm * self.yrTos
 
     def MUV_of_Mh_vec(self, cosmo, data, z, Mh):
-        """<MUV>(Mh), VECTORIZED over the whole mass grid -- replaces GALLUMI's
-        per-mass MUV_from_Mh loop; with Q gone nothing here touches CLASS."""
+        """<MUV>(Mh), vectorized over the whole mass grid. Nothing here touches
+        CLASS, which is what retires GALLUMI's per-mass loop."""
         q = lambda n: (data.mcmc_parameters[n]['current']
                        * data.mcmc_parameters[n]['scale'])
-        eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz') * (z - self.sfe_z_piv))
-        # Mc(z) = Mc * 10^(dlog10Mc_dz (z - 8)), switchable. use_mcz = False
-        # reproduces the constant-Mc (zeus21) model EXACTLY. Freed because a
-        # fixed knee cannot follow the observed UV LF: Donnan+24's own DPL fits
-        # need M* to brighten by 1.12 mag from z = 9 to 12.5 while phi* falls
-        # 24x, so a constant-Mc model must under-predict at z >= 11.
+        eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz')
+                                                 * (z - self.sfe_z_piv))
+        # Mc(z), switchable. use_mcz = False reproduces the constant-Mc (zeus21)
+        # model EXACTLY. Freed because a fixed knee cannot follow the observed UV
+        # LF: Donnan+24's own DPL fits need M* to brighten by 1.12 mag from
+        # z = 9 to 12.5 while phi* falls 24x.
         Mc = pow(10., q('log10_Mc') + (q('dlog10Mc_dz') * (z - self.sfe_z_piv)
                                        if self.use_mcz else 0.0))
         fstar = (cosmo.Omega_b() / cosmo.Omega_m()) * np.clip(
             2.0 * eps / (pow(Mh / Mc, -q('alphastar')) + pow(Mh / Mc, -q('betastar'))),
-            0, 1.0)                                    # fstarmax = 1.0, fixed in zeus21 v2
+            0, 1.0)                                    # fstarmax = 1.0, fixed
         fduty = np.exp(-self.Matom(z) / Mh)
         Mhdot = (self.alpha_accretion * Mh * (1. + z) * self.Hub_invyr(cosmo, z))
         SFR = Mhdot * fstar * fduty
-        return -2.5 * np.log10(SFR / self.kappaUV) + 51.63
+        return -2.5 * np.log10(SFR / self.kappaUV) + self.mag_zp
 
-    # Sheth-Tormen HMF: GALLUMI structure, zeus21-v2 conventions (sigma -- massless
-    # nu so sigma == sigma_cb; RELATIVE dsigma step _depsM = 0.01; rho_crit from
-    # the .data file carries the zeus21-v2 value)
     def HMF(self, cosmo, data, z, M):
+        """Sheth-Tormen from the CLASS sigma. Massless neutrinos, so
+        sigma == sigma_cb; the dsigma/dM step is RELATIVE, as in zeus21 v2."""
         rhoM = pow(cosmo.h(), 2) * cosmo.Omega_m() * self.rho_crit
         deps = 0.01
         sigma = cosmo.sigma(pow(3.0 * M / (4.0 * np.pi * rhoM), 1.0 / 3), z)
@@ -197,29 +196,27 @@ class UVLF_JWST_ST_Z21(Likelihood):
             cosmo.sigma(pow(3.0 * M * (1 + deps) / (4.0 * np.pi * rhoM), 1.0 / 3), z)
             - cosmo.sigma(pow(3.0 * M * (1 - deps) / (4.0 * np.pi * rhoM), 1.0 / 3), z)
         ) / (M * 2.0 * deps)
-        # v2 ST_HMF nutilde ordering VERBATIM (cosmology.py) -- algebraically equal
-        # to GALLUMI's writing, but bit-identical to zeus21 v2 / modeling_tools_z21
         nutilde = np.sqrt(self.aST) * self.deltaST / sigma
         return (-self.AST * np.sqrt(2. / np.pi) * nutilde
                 * (1. + pow(nutilde, -2.0 * self.pST)) * np.exp(-pow(nutilde, 2) / 2.0)
                 * (rhoM / (M * sigma)) * dsigmadM)
 
-    # ---- sigma_MUV(z): inert unless use_dsigma_MUV_dz = True ----
     def sigma_MUV_of_z(self, data, z):
-        """sigma_MUV(z), floored, frozen above z_sigma_freeze.
+        """sigma_MUV(z), floored and frozen above z_sigma_freeze.
 
         'acc'    sigma^2 = sigma_MUV^2 + sigma_acc^2 [g(z)/g(z_piv)]^(2 eta),
-                 g = (1+z)H(z). No break; the fiducial since 2026-08-26.
+                 g = (1+z)H(z). No break; the fiducial.
         'broken' the legacy sigma + ds max(0, z - sigma_break) form, kept so
-                 chains written before then remain reproducible.
+                 earlier chains remain reproducible.
 
-        use_dsigma_MUV_dz is now generic: it means "the growth parameter is
-        sampled", whichever of the two it is.
+        use_dsigma_MUV_dz means "the growth parameter is sampled or pinned",
+        whichever of the two it is. The floor applies in every branch, including
+        that one, so a constant-scatter run and a growth run agree in the limit.
         """
         s = (data.mcmc_parameters['sigma_MUV']['current']
              * data.mcmc_parameters['sigma_MUV']['scale'])
         if not self.use_dsigma_MUV_dz:
-            return s
+            return max(self.sigma_MUV_floor, s)
         zf = min(z, self.z_sigma_freeze)
         if self.sigma_z_model == 'acc':
             sa = (data.mcmc_parameters['sigma_acc']['current']
@@ -238,7 +235,6 @@ class UVLF_JWST_ST_Z21(Likelihood):
               else zf - self.z_piv_sigma)
         return max(self.sigma_MUV_floor, s + ds * dz)
 
-    
     def first_integrand(self, MUV, width, MUV_av, sigma_MUV):
         return 0.5 * (
             erf((MUV_av - MUV + width / 2.0) / (sigma_MUV * np.sqrt(2)))
@@ -248,12 +244,14 @@ class UVLF_JWST_ST_Z21(Likelihood):
         Omega_m = cosmo.Omega_m()
         hubble = cosmo.h()
 
+        # The HMF is cosmology-only, so it is cached until the cosmology moves.
         _key = tuple(sorted((k, str(v)) for k, v in data.cosmo_arguments.items()))
         if getattr(self, "_cosmo_key", None) != _key:
             self._cosmo_key = _key
             self._hmf_cache = {}
 
-        # AP correction (per-row shell [z_min, z_max]; magnitude shift at z_eff)
+        # Alcock-Paczynski: the volume ratio uses each row's full selection
+        # shell [z_min, z_max], the magnitude shift its z_eff.
         dat = self.UVLF_JWST.copy()
         for i in range(len(dat)):
             z_eff, z1, z2 = dat[i, 0], dat[i, 1], dat[i, 2]

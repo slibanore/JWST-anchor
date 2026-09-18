@@ -16,16 +16,11 @@ from scipy.special import erf
 from scipy.integrate import simpson
 from montepython.likelihood_class import Likelihood
 
-# ---- Halpha-sector conventions (FROZEN; copied verbatim from modeling_tools) ----
-KAPPA_FID_LOG = 41.10                       # Kennicutt 1998, Salpeter
-LOGSFR_PIV    = 0.2                         # pivot moved to the data's actual median
-
-
-def A_Ha(z, logsfr, A1, q, r):
-    """Halpha attenuation (mag): A_Ha = max(0, A1 + q (logSFR - 1) + r (z-5)).
-    A1 is the attenuation at logSFR = 1, the quantity Covelo-Paz+25 publish.
-    See src/model.py for why the pivot sits there and why A1 > 0 is required."""
-    return np.maximum(0., A1 + q * (logsfr - 1.0) + r * (z - 5.))
+def A_Ha(z, logsfr, A1, q, r, logsfr_piv=1.0, z_piv=5.0):
+    """Halpha attenuation (mag): max(0, A1 + q (logSFR - piv) + r (z - z_piv)).
+    A1 is the attenuation at logSFR = logsfr_piv, the quantity Covelo-Paz+25
+    publish. See src/model.py for why the pivot sits there and why A1 > 0."""
+    return np.maximum(0., A1 + q * (logsfr - logsfr_piv) + r * (z - z_piv))
 
 
 def sd_A_trunc(x, sigma_A):
@@ -58,10 +53,12 @@ def sd_A_trunc(x, sigma_A):
     return s * np.sqrt(np.maximum(v, 0.))
 
 
-def logLHa_logSFR(z, logsfr, A1, q, r, dkappa, pHa):
-    """OBSERVED log10 L_Ha: power-law conversion at the frozen pivot, minus dust."""
-    return (KAPPA_FID_LOG + dkappa + LOGSFR_PIV + pHa * (logsfr - LOGSFR_PIV)
-            - 0.4 * A_Ha(z, logsfr, A1, q, r))
+def logLHa_logSFR(z, logsfr, A1, q, r, dkappa, pHa, kappa_log=41.10,
+                  logsfr_piv_ha=0.2, logsfr_piv_dust=1.0, z_piv=5.0):
+    """OBSERVED log10 L_Ha in erg/s: a power-law conversion about
+    logsfr_piv_ha, minus dust. pHa = 1, dkappa = 0 recovers Kennicutt."""
+    return (kappa_log + dkappa + logsfr_piv_ha + pHa * (logsfr - logsfr_piv_ha)
+            - 0.4 * A_Ha(z, logsfr, A1, q, r, logsfr_piv_dust, z_piv))
 
 
 def volume_quantities(z, h, Om):
@@ -118,8 +115,8 @@ class HaLF_JWST_Z21(Likelihood):
     # ===== Zeus21-v2 backbone: verbatim duplication, certified by z21_step0B =====
     # Conventions (Z21, NOT GALLUMI): alphastar/betastar SIGN-FLIPPED
     # (fstar ~ 1/[(M/Mc)^-alpha + (M/Mc)^-beta], vanilla alpha=+0.5, beta=-0.5);
-    # eps(z) = 10^log10_epsstar * 10^(dlog10epsstardz*(z-8)), pivot z=8 FIXED;
-    # Mc(z) OPTIONAL (use_mcz); SFR = Mhdot_exp * fstar * fduty. NO Q, NO growth factors,
+    # eps(z) and Mc(z) pivot at self.sfe_z_piv, which config sets to zeus21's
+    # own AstroParams._zpivot. SFR = Mhdot_exp * fstar * fduty. NO Q, NO growth factors,
     # NO per-step sigma pass -- the astro evaluation is pure numpy.
 
     def Matom(self, z):
@@ -138,7 +135,7 @@ class HaLF_JWST_Z21(Likelihood):
         q = lambda n: (data.mcmc_parameters[n]['current']
                        * data.mcmc_parameters[n]['scale'])
         eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz') * (z - self.sfe_z_piv))
-        # Mc(z) = Mc * 10^(dlog10Mc_dz (z - 8)), switchable. use_mcz = False
+        # Mc(z) = Mc * 10^(dlog10Mc_dz (z - sfe_z_piv)), switchable. use_mcz = False
         # reproduces the constant-Mc (zeus21) model EXACTLY. Freed because a
         # fixed knee cannot follow the observed UV LF: Donnan+24's own DPL fits
         # need M* to brighten by 1.12 mag from z = 9 to 12.5 while phi* falls
@@ -151,7 +148,7 @@ class HaLF_JWST_Z21(Likelihood):
         fduty = np.exp(-self.Matom(z) / Mh)
         Mhdot = (self.alpha_accretion * Mh * (1. + z) * self.Hub_invyr(cosmo, z))
         SFR = Mhdot * fstar * fduty
-        return -2.5 * np.log10(SFR / self.kappaUV) + 51.63
+        return -2.5 * np.log10(SFR / self.kappaUV) + self.mag_zp
 
     # Sheth-Tormen HMF: GALLUMI structure, zeus21-v2 conventions (sigma -- massless
     # nu so sigma == sigma_cb; RELATIVE dsigma step _depsM = 0.01; rho_crit from
@@ -177,7 +174,7 @@ class HaLF_JWST_Z21(Likelihood):
         q = lambda n: (data.mcmc_parameters[n]['current']
                        * data.mcmc_parameters[n]['scale'])
         eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz') * (z - self.sfe_z_piv))
-        # Mc(z) = Mc * 10^(dlog10Mc_dz (z - 8)), switchable. use_mcz = False
+        # Mc(z) = Mc * 10^(dlog10Mc_dz (z - sfe_z_piv)), switchable. use_mcz = False
         # reproduces the constant-Mc (zeus21) model EXACTLY. Freed because a
         # fixed knee cannot follow the observed UV LF: Donnan+24's own DPL fits
         # need M* to brighten by 1.12 mag from z = 9 to 12.5 while phi* falls
@@ -205,7 +202,7 @@ class HaLF_JWST_Z21(Likelihood):
         s = (data.mcmc_parameters['sigma_MUV']['current']
              * data.mcmc_parameters['sigma_MUV']['scale'])
         if not self.use_dsigma_MUV_dz:
-            return s
+            return max(self.sigma_MUV_floor, s)
         zf = min(z, self.z_sigma_freeze)
         if self.sigma_z_model == 'acc':
             sa = (data.mcmc_parameters['sigma_acc']['current']
@@ -242,10 +239,11 @@ class HaLF_JWST_Z21(Likelihood):
         for i in range(len(raw)):
             z, z1, z2 = raw[i, 0], raw[i, 1], raw[i, 2]
             rc = lambda zz, h_, Om_: volume_quantities(zz, h_, Om_)[0]
-            Vr = ((rc(z2, .7, .3)**3 - rc(z1, .7, .3)**3)
+            h0, Om0 = self.h_ref, self.Omega_m_ref
+            Vr = ((rc(z2, h0, Om0)**3 - rc(z1, h0, Om0)**3)
                   / (rc(z2, h, Om)**3 - rc(z1, h, Om)**3))
             raw[i, 5:7] *= Vr
-            raw[i, 3] += 2. * np.log10(rc(z, h, Om) / rc(z, .7, .3))
+            raw[i, 3] += 2. * np.log10(rc(z, h, Om) / rc(z, h0, Om0))
         return dict(nodes=nodes, node_tab=node_tab, raw=raw)
 
     def loglkl(self, cosmo, data):
@@ -275,7 +273,10 @@ class HaLF_JWST_Z21(Likelihood):
         mu_of, sHa_of = {}, {}
         for z, tab in C['node_tab'].items():
             logsfr = self.logSFR_of_Mh_vec(cosmo, data, z, self.Mhalos, tab['Mhdot'])
-            mu_of[z] = (tab['H'], logLHa_logSFR(z, logsfr, A1, qd, rd, dk, pHa))
+            mu_of[z] = (tab['H'],
+                        logLHa_logSFR(z, logsfr, A1, qd, rd, dk, pHa,
+                                      self.kappa_ha_log, self.logsfr_piv_ha,
+                                      self.logsfr_piv_dust, self.z_piv))
             sMUV = self.sigma_MUV_of_z(data, z)
 
             # SFR stochasticity propagates through the FULL derivative of the
@@ -289,7 +290,8 @@ class HaLF_JWST_Z21(Likelihood):
             # making those bins easier to populate by upscattering than the
             # model's own mean relation allows. Invisible until v7, because
             # every earlier run fitted A_Ha ~ 0 and the bend vanished.
-            x_dust = A1 + qd * (logsfr - 1.0) + rd * (z - 5.)
+            x_dust = (A1 + qd * (logsfr - self.logsfr_piv_dust)
+                      + rd * (z - self.z_piv))
             p_eff = pHa - 0.4 * np.where(x_dust > 0., qd, 0.)
             sHa_of[z] = np.sqrt((f_Ha * p_eff * sMUV / 2.5)**2
                                 + (0.4 * sd_A_trunc(x_dust, sigA))**2)
@@ -319,7 +321,8 @@ class HaLF_JWST_Z21(Likelihood):
         # like-for-like statement.
         lnprior = 0.
         if self.use_aha_prior:
-            A_mod = A_Ha(self.aha_prior_z, self.aha_prior_logsfr, A1, qd, rd)
+            A_mod = A_Ha(self.aha_prior_z, self.aha_prior_logsfr, A1, qd, rd,
+                         self.logsfr_piv_dust, self.z_piv)
             lnprior += -0.5 * ((A_mod - self.aha_prior_mean)
                                / self.aha_prior_sigma)**2
 

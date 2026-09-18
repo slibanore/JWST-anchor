@@ -1,64 +1,63 @@
-# HaLF_JWST_Z21: constants (zeus21-v2 backbone values) + Ha-sector settings.
+# HaLF_JWST_Z21: constants (zeus21-v2 backbone) + Halpha-sector settings.
+# Every use_* switch and every constant config owns is REWRITTEN AT LAUNCH by
+# src/launch.install(); the committed values are the config defaults.
 HaLF_JWST_Z21.rho_crit = 276932671674.0864
 HaLF_JWST_Z21.kappaUV = 1.15e-28
 HaLF_JWST_Z21.MpcToKm = 3.086e19
 HaLF_JWST_Z21.yrTos = 3.154e7
 HaLF_JWST_Z21.alpha_accretion = 0.79
+HaLF_JWST_Z21.mag_zp = 51.63
 HaLF_JWST_Z21.AST = 0.3222
 HaLF_JWST_Z21.aST = 0.707
 HaLF_JWST_Z21.pST = 0.3
 HaLF_JWST_Z21.deltaST = 1.686
 HaLF_JWST_Z21.z_max_pk = 14.
-# data_file, dataset_ids and every use_* switch are REWRITTEN AT LAUNCH by
-# src/launch.install() from config.Flags. The values below are neutral
-# defaults so that a committed file never asserts one run's configuration.
+# the frame the published LFs are quoted in = config.DATA_REF_COSMO
+HaLF_JWST_Z21.h_ref = 0.7
+HaLF_JWST_Z21.Omega_m_ref = 0.3
+
+# Halpha conversion. MUST equal config.KAPPA_HA_LOG, config.LOGSFR_PIV_HA,
+# config.LOGSFR_PIV_DUST, config.Z_PIV.
+HaLF_JWST_Z21.kappa_ha_log  = 41.10
+HaLF_JWST_Z21.logsfr_piv_ha = 0.2
+HaLF_JWST_Z21.logsfr_piv_dust = 1.0
+HaLF_JWST_Z21.z_piv = 5.0
+
 HaLF_JWST_Z21.data_file = 'REWRITTEN_AT_LAUNCH'
 
-# external anchor on <A_Halpha>; rewritten at launch from config.Flags
+# external anchor on <A_Halpha>, evaluated AT THE PIVOTS so it constrains the
+# sampled A1_dust exactly
 HaLF_JWST_Z21.use_aha_prior = False
 HaLF_JWST_Z21.aha_prior_mean = 0.47
 HaLF_JWST_Z21.aha_prior_sigma = 0.30
-# = Z_PIV, so the prior constrains the SAMPLED A1_dust exactly
 HaLF_JWST_Z21.aha_prior_z = 5.0
 HaLF_JWST_Z21.aha_prior_logsfr = 1.0
 
-# Gaussian prior on the Halpha calibration offset dkappa. SWITCHABLE and OFF by
-# default as of 2026-08-24 -- it used to be applied unconditionally with the
-# width living ONLY here, unreachable from config and unrecorded in any tag.
-# All three are REWRITTEN AT LAUNCH from config.DKAPPA_PRIOR / Flags.
+# Gaussian prior on the Halpha calibration offset dkappa. Off by default:
+# against a dkappa posterior of width ~0.15 an N(0, 0.3) is BINDING.
 HaLF_JWST_Z21.use_dkappa_prior = False
 HaLF_JWST_Z21.dkappa_prior_mean = 0.0
 HaLF_JWST_Z21.dkappa_prior_sigma = 0.3
-HaLF_JWST_Z21.use_nuisance = ['A1_dust', 'q_dust', 'r_dust', 'alphastar', 'betastar', 'dkappa', 'dlog10epsstardz', 'dsigma_MUV_dz', 'f_Ha', 'log10_Mc', 'log10_epsstar', 'p_Ha', 'sigma_A', 'sigma_MUV']
+HaLF_JWST_Z21.use_nuisance = ['A1_dust', 'q_dust', 'r_dust', 'alphastar', 'betastar', 'dkappa', 'dlog10epsstardz', 'f_Ha', 'log10_Mc', 'log10_epsstar', 'p_Ha', 'sigma_A', 'sigma_MUV']
 
-# switches Mc(z); rewritten at launch from config.Flags
 HaLF_JWST_Z21.use_mcz = False
-
+HaLF_JWST_Z21.use_rdust = True
 HaLF_JWST_Z21.use_dsigma_MUV_dz = False
-# 0 = linear sigma(z) about z_piv_sigma; > 0 = one-sided above
-# that redshift. Rewritten at launch from config.Flags.
 HaLF_JWST_Z21.sigma_break = 0.0
-HaLF_JWST_Z21.sfe_z_piv = 5.
-
+# epsilon_*(z) and Mc(z) pivot = config.SFE_Z_PIV = zeus21 AstroParams._zpivot
+HaLF_JWST_Z21.sfe_z_piv = 8.
 HaLF_JWST_Z21.z_piv_sigma = 5.0
 HaLF_JWST_Z21.sigma_MUV_floor = 0.05
-# use_rdust switches r_dust, the redshift trend of the Halpha attenuation.
-# It was use_alpha2 while the parameter was alpha2; both names are retired.
-# Rewritten at launch from config.Flags.rdust.
-# minimum fractional error on Phi, as in the UVLF modules
-# minError / minError_lensed / lensed_ids are REWRITTEN AT LAUNCH from
-# config.MIN_ERROR, config.MIN_ERROR_LENSED and config.LENSED_IDS.
+
+# MAGNIF (id 2) is LENSED and Fu+25 do not propagate the magnification
+# systematic into their published errors, hence the larger floor.
 HaLF_JWST_Z21.minError = 0.20
 HaLF_JWST_Z21.minError_lensed = 0.30
 HaLF_JWST_Z21.lensed_ids = [2]
-
-HaLF_JWST_Z21.use_rdust = True
-
-# --- lensed-data selection (v2): 1 = Covelo-Paz+25 blank, 2 = MAGNIF lensed ---
+# 1 = Covelo-Paz+25 blank field, 2 = MAGNIF lensed
 HaLF_JWST_Z21.dataset_ids = [1, 2]
 
-# sigmaMUV redshift evolution
-HaLF_JWST_Z21.sigma_z_model = 'broken'
+HaLF_JWST_Z21.sigma_z_model = 'acc'
 HaLF_JWST_Z21.sigma_acc_index = 1.0
 HaLF_JWST_Z21.z_sigma_freeze = 12.5
 HaLF_JWST_Z21.acc_omegas = (0.3099, 9.1e-05, 0.69001)

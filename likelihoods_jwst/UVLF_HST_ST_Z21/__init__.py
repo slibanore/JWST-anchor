@@ -1,13 +1,17 @@
 ########################################################################
-# UVLF_HST_ST_Z21 -- Zeus21-v2-native UVLF likelihood (HST, all z)
-# Derived from the certified UVLF_HST_ST_model1 (Sabti+ GALLUMI), with the SFR backbone
-# replaced by the zeus21-v2 parametrization (z21_step0B-certified formulas).
-# Observational layer (dust/AUV, AP, 20%% floor, sigma_MUV kernel) UNCHANGED.
+# UVLF_HST_ST_Z21 -- zeus21-v2-native UVLF likelihood (HST-era compilation, all z)
+# Derived from the certified UVLF_HST_ST_model1 (Sabti+ GALLUMI), with the SFR
+# backbone replaced by the zeus21-v2 parametrization. The observational layer
+# (Overzier undusting, Alcock-Paczynski, the error floor, the sigma_MUV kernel)
+# is unchanged.
+#
 # Both AP_effect and HMF read cosmology from the CLASS object directly, never
-# from data.mcmc_parameters. That is required here: EVERY cosmological parameter
-# is held FIXED (proposal sigma = 0 in the .param file), so the mcmc_parameters
-# entries carry start values rather than a sampled state. Reading from the CLASS
-# object keeps the module correct either way.
+# from data.mcmc_parameters. That is required: every cosmological parameter is
+# held FIXED (proposal sigma = 0), so the mcmc_parameters entries carry start
+# values rather than a sampled state.
+#
+# SELF-CONTAINED, and every convention comes from the .data file, written at
+# launch from config.py. Nothing here is a literal.
 ########################################################################
 
 from likelihood_class import Likelihood
@@ -43,6 +47,8 @@ class UVLF_HST_ST_Z21(Likelihood):
         self.dbetadMUVinterp = PchipInterpolator(betadata[0], betadata[2])
         self.zmax_beta = float(betadata[0][-1])
 
+        # Undusting shifts each bin centre and changes its width, so the number
+        # density and its error rescale by the width ratio.
         dust_corr, bin_corr, LF_corr = [], [], []
         for item in self.UVLF_HST:
             z, MUV, bin_width = item[0], item[1], item[2]
@@ -57,8 +63,8 @@ class UVLF_HST_ST_Z21(Likelihood):
         self.UVLF_HST[:, 3] *= np.array(LF_corr)
         self.UVLF_HST[:, 4] *= np.array(LF_corr)
 
-        # extended to 1e7 (was 1e8): the new fduty cutoff Matom(z~7) ~ 1.2e8 Msun
-        # sits right at the old grid edge
+        # Mass grid starts at 1e7, not 1e8: the fduty cutoff Matom(z~7) ~ 1.2e8
+        # Msun sits at the old grid edge and would truncate the faint end.
         self.Mhalos = np.geomspace(1e7, 1e14, 1000)
 
         self._cosmo_key, self._hmf_cache = None, {}
@@ -75,27 +81,26 @@ class UVLF_HST_ST_Z21(Likelihood):
     def AUV(self, z, MUV):
         """Overzier+11 IRX-beta attenuation, applied to UNDUST the data.
 
-        The beta tabulation (Bouwens+14 Table 3) ends at z = 8. Two treatments:
+        The middle term is the log-normal moment correction for the scatter in
+        beta at fixed MUV: it is worth 0.228 mag and moves the slope at which the
+        correction vanishes from beta = -2.193 to -2.303.
 
-        use_dustz = False  no correction above z = 8. With JWST-era data to z = 12.5 
-            it makes the treatment DISCONTINUOUS -- the model predicts intrinsic M_UV and is
-            compared against undusted data below the cut and attenuated data above it.
-
-        use_dustz = True   set beta(z > 8) = beta(z=8) as in https://arxiv.org/abs/2207.14808 
-
+        The beta tabulation (Bouwens+14 Table 3) ends at z = 8.
+        use_dustz = False leaves the data uncorrected above it, which makes the
+        treatment discontinuous where the JWST-era bins are; use_dustz = True
+        sets beta(z > 8) = beta(z = 8).
         """
         if z < 2.5:
             return 0.0
         if z > self.zmax_beta:
             if not self.use_dustz:
                 return 0.0
-            beta = self.betaAverage(self.zmax_beta, MUV) 
+            beta = self.betaAverage(self.zmax_beta, MUV)
         else:
             beta = self.betaAverage(z, MUV)
         sigmabeta = 0.34
         return max(0.0, 4.54 + 0.2 * np.log(10) * (2.07**2) * (sigmabeta**2)
-                   + 2.07 * beta)  # Overzier 2011
-
+                   + 2.07 * beta)
 
     def rcomoving(self, z, Omega_m, h):
         return (self.c * self.integrator(
@@ -109,6 +114,8 @@ class UVLF_HST_ST_Z21(Likelihood):
         return sub * np.dot(f(sub * self.points + add), self.weights)
 
     def AP_effect(self, cosmo, data):
+        """Rescale the published number densities and magnitudes from the frame
+        the data are quoted in (h_HST, Omega_m_HST) to the sampled cosmology."""
         deltaz = 0.5
         Omega_m, hubble = cosmo.Omega_m(), cosmo.h()
         self.UVLF_data = self.UVLF_HST.copy()
@@ -126,48 +133,45 @@ class UVLF_HST_ST_Z21(Likelihood):
                 self.rcomoving(z, Omega_m, hubble)
                 / self.rcomoving(z, self.Omega_m_HST, self.h_HST))
 
-    # ===== Zeus21-v2 backbone: verbatim duplication, certified by z21_step0B =====
-    # Conventions (Z21, NOT GALLUMI): alphastar/betastar SIGN-FLIPPED
-    # (fstar ~ 1/[(M/Mc)^-alpha + (M/Mc)^-beta], vanilla alpha=+0.5, beta=-0.5);
-    # eps(z) = 10^log10_epsstar * 10^(dlog10epsstardz*(z-8)), pivot z=8 FIXED;
-    # Mc(z) OPTIONAL (use_mcz); SFR = Mhdot_exp * fstar * fduty. NO Q, NO growth factors,
-    # NO per-step sigma pass -- the astro evaluation is pure numpy.
+    # ===== zeus21-v2 backbone: verbatim duplication of sfrd.py / cosmology.py =
+    # Conventions are Z21, NOT GALLUMI: alphastar/betastar are SIGN-FLIPPED,
+    # with fstar ~ 1/[(M/Mc)^-alpha + (M/Mc)^-beta]. eps(z) and Mc(z) pivot at
+    # self.sfe_z_piv, which config sets to zeus21's own AstroParams._zpivot.
+    # SFR = Mhdot_exp * fstar * fduty; no Q, no growth factors, no per-step
+    # sigma pass -- the astro evaluation is pure numpy.
 
     def Matom(self, z):
-        # sfrd.py v2 verbatim
         return 3.3e7 * pow((1. + z) / 21., -3. / 2)
 
     def Hub_invyr(self, cosmo, z):
-        # cosmology.py v2: analytic H(z) incl. radiation, then KmToMpc*yrTos
         Hkms = cosmo.h() * 100. * np.sqrt(cosmo.Omega_m() * pow(1. + z, 3)
                + cosmo.Omega_r() * pow(1. + z, 4) + cosmo.Omega_Lambda())
         return Hkms / self.MpcToKm * self.yrTos
 
     def MUV_of_Mh_vec(self, cosmo, data, z, Mh):
-        """<MUV>(Mh), VECTORIZED over the whole mass grid -- replaces GALLUMI's
-        per-mass MUV_from_Mh loop; with Q gone nothing here touches CLASS."""
+        """<MUV>(Mh), vectorized over the whole mass grid. Nothing here touches
+        CLASS, which is what retires GALLUMI's per-mass loop."""
         q = lambda n: (data.mcmc_parameters[n]['current']
                        * data.mcmc_parameters[n]['scale'])
-        eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz') * (z - self.sfe_z_piv))
-        # Mc(z) = Mc * 10^(dlog10Mc_dz (z - 8)), switchable. use_mcz = False
-        # reproduces the constant-Mc (zeus21) model EXACTLY. Freed because a
-        # fixed knee cannot follow the observed UV LF: Donnan+24's own DPL fits
-        # need M* to brighten by 1.12 mag from z = 9 to 12.5 while phi* falls
-        # 24x, so a constant-Mc model must under-predict at z >= 11.
+        eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz')
+                                                 * (z - self.sfe_z_piv))
+        # Mc(z), switchable. use_mcz = False reproduces the constant-Mc (zeus21)
+        # model EXACTLY. Freed because a fixed knee cannot follow the observed UV
+        # LF: Donnan+24's own DPL fits need M* to brighten by 1.12 mag from
+        # z = 9 to 12.5 while phi* falls 24x.
         Mc = pow(10., q('log10_Mc') + (q('dlog10Mc_dz') * (z - self.sfe_z_piv)
                                        if self.use_mcz else 0.0))
         fstar = (cosmo.Omega_b() / cosmo.Omega_m()) * np.clip(
             2.0 * eps / (pow(Mh / Mc, -q('alphastar')) + pow(Mh / Mc, -q('betastar'))),
-            0, 1.0)                                    # fstarmax = 1.0, fixed in zeus21 v2
+            0, 1.0)                                    # fstarmax = 1.0, fixed
         fduty = np.exp(-self.Matom(z) / Mh)
         Mhdot = (self.alpha_accretion * Mh * (1. + z) * self.Hub_invyr(cosmo, z))
         SFR = Mhdot * fstar * fduty
-        return -2.5 * np.log10(SFR / self.kappaUV) + 51.63
+        return -2.5 * np.log10(SFR / self.kappaUV) + self.mag_zp
 
-    # Sheth-Tormen HMF: GALLUMI structure, zeus21-v2 conventions (sigma -- massless
-    # nu so sigma == sigma_cb; RELATIVE dsigma step _depsM = 0.01; rho_crit from
-    # the .data file carries the zeus21-v2 value)
     def HMF(self, cosmo, data, z, M):
+        """Sheth-Tormen from the CLASS sigma. Massless neutrinos, so
+        sigma == sigma_cb; the dsigma/dM step is RELATIVE, as in zeus21 v2."""
         rhoM = pow(cosmo.h(), 2) * cosmo.Omega_m() * self.rho_crit
         deps = 0.01
         sigma = cosmo.sigma(pow(3.0 * M / (4.0 * np.pi * rhoM), 1.0 / 3), z)
@@ -175,29 +179,27 @@ class UVLF_HST_ST_Z21(Likelihood):
             cosmo.sigma(pow(3.0 * M * (1 + deps) / (4.0 * np.pi * rhoM), 1.0 / 3), z)
             - cosmo.sigma(pow(3.0 * M * (1 - deps) / (4.0 * np.pi * rhoM), 1.0 / 3), z)
         ) / (M * 2.0 * deps)
-        # v2 ST_HMF nutilde ordering VERBATIM (cosmology.py) -- algebraically equal
-        # to GALLUMI's writing, but bit-identical to zeus21 v2 / modeling_tools_z21
         nutilde = np.sqrt(self.aST) * self.deltaST / sigma
         return (-self.AST * np.sqrt(2. / np.pi) * nutilde
                 * (1. + pow(nutilde, -2.0 * self.pST)) * np.exp(-pow(nutilde, 2) / 2.0)
                 * (rhoM / (M * sigma)) * dsigmadM)
 
-    # ---- sigma_MUV(z): inert unless use_dsigma_MUV_dz = True ----
     def sigma_MUV_of_z(self, data, z):
-        """sigma_MUV(z), floored, frozen above z_sigma_freeze.
+        """sigma_MUV(z), floored and frozen above z_sigma_freeze.
 
         'acc'    sigma^2 = sigma_MUV^2 + sigma_acc^2 [g(z)/g(z_piv)]^(2 eta),
-                 g = (1+z)H(z). No break; the fiducial since 2026-08-26.
+                 g = (1+z)H(z). No break; the fiducial.
         'broken' the legacy sigma + ds max(0, z - sigma_break) form, kept so
-                 chains written before then remain reproducible.
+                 earlier chains remain reproducible.
 
-        use_dsigma_MUV_dz is now generic: it means "the growth parameter is
-        sampled", whichever of the two it is.
+        use_dsigma_MUV_dz means "the growth parameter is sampled or pinned",
+        whichever of the two it is. The floor applies in every branch, including
+        that one, so a constant-scatter run and a growth run agree in the limit.
         """
         s = (data.mcmc_parameters['sigma_MUV']['current']
              * data.mcmc_parameters['sigma_MUV']['scale'])
         if not self.use_dsigma_MUV_dz:
-            return s
+            return max(self.sigma_MUV_floor, s)
         zf = min(z, self.z_sigma_freeze)
         if self.sigma_z_model == 'acc':
             sa = (data.mcmc_parameters['sigma_acc']['current']
@@ -216,7 +218,6 @@ class UVLF_HST_ST_Z21(Likelihood):
               else zf - self.z_piv_sigma)
         return max(self.sigma_MUV_floor, s + ds * dz)
 
-    
     def first_integrand(self, MUV, width, MUV_av, sigma_MUV):
         return 0.5 * (
             erf((MUV_av - MUV + width / 2.0) / (sigma_MUV * np.sqrt(2)))
@@ -226,6 +227,7 @@ class UVLF_HST_ST_Z21(Likelihood):
 
         self.AP_effect(cosmo, data)
 
+        # The HMF is cosmology-only, so it is cached until the cosmology moves.
         _key = tuple(sorted((k, str(v)) for k, v in data.cosmo_arguments.items()))
         if getattr(self, "_cosmo_key", None) != _key:
             self._cosmo_key = _key
@@ -245,9 +247,8 @@ class UVLF_HST_ST_Z21(Likelihood):
                 MUV, width, UVLF_data, UVLF_error = item
                 second_integrand = (HMFs * self.first_integrand(
                     MUV, width, MUV_avs, sig_z) / width)
-                
+
                 chisq += ((simps(second_integrand, self.Mhalos) - UVLF_data)
                           / UVLF_error) ** 2
-
 
         return -0.5 * chisq

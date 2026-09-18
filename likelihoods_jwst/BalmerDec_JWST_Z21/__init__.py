@@ -1,61 +1,58 @@
 """
-BalmerDec_JWST_Z21 -- per-galaxy Balmer-decrement likelihood (Sandles+24, 51
-galaxies digitized; methodology tex Secs. 6 and 8).
+BalmerDec_JWST_Z21 -- per-galaxy Balmer-decrement likelihood.
 
-PHYSICALLY IDENTICAL to the certified v5 BalmerDec_JWST: cosmology-free by
-construction (model evaluated at each galaxy's OBSERVED (logSFR, z), never
-through SFR(Mh, z)); dkappa and p_Ha cancel exactly in the line ratio; beta0
-fixed at CASE_B_DECREMENT = 2.86; per-row error inflation by digitization flag
-(flag==0 -> nominal frac_err, flag!=0 -> flat 20%), OVERRIDDEN row by row from
-column 6 when use_row_sigma is set and that column is > 0 -- which is how an
-input that publishes real per-object errors (Tsujita+25) is read without
-changing anything for one that does not (Sandles+24); log-D Gaussian WITH the
-normalization term; Gaussian prior on n_att inside the likelihood.
+Cosmology-free by construction: the model is evaluated at each galaxy's OBSERVED
+(logSFR, z), never through SFR(Mh, z), and dkappa and p_Ha cancel exactly in the
+line ratio. The intrinsic decrement is fixed at Case B with a small fitted
+z-trend (beta1).
 
-ONLY packaging changed for the Z21 pipeline: SELF-CONTAINED -- the Ha-dust
-functions (A_Ha, logD_model, sigma_logD_int; LOGSFR_PIV = 0.2) are embedded
-verbatim from modeling_tools instead of imported via the modeling_dir sys.path
-hack. The step5 launch notebook asserts embedded == modeling_tools_z21.
+Error model, per row:
+  sigma^2 = sigma_meas^2 + sigma_int(sigma_A, n_att)^2 + sigma_sfr(q, n_att)^2
+  - sigma_meas is the published per-row error from column 6 where use_row_sigma
+    is on and that column is > 0, and the flat self.frac_err otherwise. That is
+    how an input publishing real per-object errors (Tsujita+25) is read without
+    changing anything for one that does not (Sandles+24, digitized).
+  - sigma_int is the scatter of the TRUNCATED dust distribution.
+  - sigma_sfr propagates the uncertainty on the galaxy's own logSFR through the
+    dust law. It scales with the sampled q, which a flat inflation of
+    sigma_meas cannot, so it is carried explicitly.
+The log-D Gaussian keeps its NORMALIZATION term, since sigma_logD depends on the
+sampled parameters and omitting it makes inflating sigma_A monotonically
+favourable.
+
+SELF-CONTAINED: the module runs inside the MontePython process and cannot import
+src/. The Halpha-sector functions below are duplicates of src/model.py and
+tests/test_conventions.py asserts every copy agrees. All conventions come from
+the .data file, written at launch from config.py -- nothing here is hardcoded.
 """
 import os
 import numpy as np
 from scipy.special import erf
 from montepython.likelihood_class import Likelihood
 
-# ---- Ha-sector conventions (FROZEN; verbatim from modeling_tools) ----
-LOGSFR_PIV = 0.2                            # pivot at the data's actual median
-LAM_RATIO = 6562.8 / 4861.35                # A_Hb/A_Ha = LAM_RATIO**n
-CASE_B_DECREMENT = 2.86                     # intrinsic Ha/Hb, Case B (Te=1e4 K)
+LAM_RATIO = 6562.8 / 4861.35                # A_Hb/A_Ha = LAM_RATIO**n_att
 
 
-def A_Ha(z, logsfr, A1, q, r):
-    """Halpha attenuation (mag): A_Ha = max(0, A1 + q (logSFR - 1) + r (z-5)).
-    A1 is the attenuation at logSFR = 1, the quantity Covelo-Paz+25 publish.
-    See src/model.py for why the pivot sits there and why A1 > 0 is required."""
-    return np.maximum(0., A1 + q * (logsfr - 1.0) + r * (z - 5.))
+def A_Ha(z, logsfr, A1, q, r, logsfr_piv=1.0, z_piv=5.0):
+    """Halpha attenuation (mag): max(0, A1 + q (logSFR - piv) + r (z - z_piv)).
+    A1 is the attenuation at logSFR = logsfr_piv, the quantity Covelo-Paz+25
+    publish. See src/model.py for why the pivot sits there and why A1 > 0."""
+    return np.maximum(0., A1 + q * (logsfr - logsfr_piv) + r * (z - z_piv))
 
 
 def sd_A_trunc(x, sigma_A):
-    """Standard deviation of A = max(0, X) with X ~ N(x, sigma_A).
-
-    The attenuation cannot be negative, so the realised A is a Gaussian
-    TRUNCATED at zero and its scatter is NOT sigma_A. With a = x/sigma_A,
+    """Standard deviation of A = max(0, X) with X ~ N(x, sigma_A). With
+    a = x/sigma_A,
 
         sd(A)/sigma_A = sqrt[(a^2+1) Phi(a) + a phi(a) - (a Phi(a) + phi(a))^2]
 
-    which tends to 1 well above the threshold, is 0.584 at it, and falls to
-    zero well below -- where the model says every galaxy is dust-free and there
-    is nothing left to scatter.
+    which tends to 1 well above the switch-on, is 0.584 at it, and falls to zero
+    below, where the model says every galaxy is dust-free. Using sigma_A flat
+    over-states the scatter wherever the mean attenuation is zero, which is where
+    most of this sample sits.
 
-    Using sigma_A flat instead OVER-states the intrinsic scatter wherever the
-    mean attenuation is zero. Most of the Balmer-decrement sample sits there,
-    so the fit compensated by pushing sigma_A down: the pile-up of sigma_A
-    against its positivity boundary was partly this, not only the data.
-
-    NOTE the MEAN is still max(0, x) rather than the truncated mean
-    x Phi(a) + sigma_A phi(a). Using the truncated mean as well would be fully
-    self-consistent but changes the definition of A1 and every fitted value; it
-    is recorded here as a known approximation rather than made silently.
+    The MEAN is still max(0, x), not the truncated mean -- a known approximation,
+    since using both would redefine A1 and every fitted value.
     """
     s = np.maximum(sigma_A, 1e-8)
     a = x / s
@@ -65,30 +62,31 @@ def sd_A_trunc(x, sigma_A):
     return s * np.sqrt(np.maximum(v, 0.))
 
 
-def logD_model(z, logsfr, A1, q, r, b1, n):
-    """log10 observed Balmer decrement at (z, logsfr); intrinsic decrement fixed
-    at CASE_B_DECREMENT plus a small z-trend (b1); dkappa and pHa cancel exactly
-    in the ratio and do not appear."""
+def logD_model(z, logsfr, A1, q, r, b1, n, case_b=2.86,
+               logsfr_piv=1.0, z_piv=5.0):
+    """log10 of the observed Balmer decrement at (z, logsfr)."""
     fac = LAM_RATIO**n - 1.
-    return (np.log10(CASE_B_DECREMENT + b1 * (z - 5.))
-            + 0.4 * A_Ha(z, logsfr, A1, q, r) * fac)
+    return (np.log10(case_b + b1 * (z - z_piv))
+            + 0.4 * A_Ha(z, logsfr, A1, q, r, logsfr_piv, z_piv) * fac)
+
+
+def dlogD_dlogsfr(x, q, n):
+    """d log10 D / d log10 SFR = 0.4 (LAM_RATIO^n - 1) q, and ZERO below the dust
+    switch-on where A = max(0, X) does not bend. `x` is the PRE-floor argument."""
+    return 0.4 * (LAM_RATIO**n - 1.) * q * (np.asarray(x) > 0.)
 
 
 def sigma_logD_int(x, sigA, n):
-    """Intrinsic decrement scatter (dex) from the dust scatter.
-
-    d logD/dA = 0.4 (LAM_RATIO^n - 1) exactly, so the propagation is linear and
-    correct as it stands. What was wrong is the scatter IN A: it was taken as
-    sigma_A everywhere, but A is truncated at zero, so below the switch-on its
-    scatter is smaller (0.584 sigma_A at the threshold, tending to zero well
-    below). Most of this sample sits there, so the flat version over-stated the
-    predicted scatter and the fit pushed sigma_A down to compensate.
-
-    Unlike the HaLF, the decrement carries NO star-formation-rate propagation:
-    each galaxy is evaluated at its OWN measured logSFR, not convolved over the
-    halo mass function, so the p_Ha - 0.4 q slope correction does not arise.
-    """
+    """Intrinsic decrement scatter (dex) from the dust scatter. d logD/dA is
+    exactly 0.4 (LAM_RATIO^n - 1), so the propagation is linear; what matters is
+    that the scatter in A is the TRUNCATED one."""
     return 0.4 * (LAM_RATIO**n - 1.) * sd_A_trunc(x, sigA)
+
+
+def sigma_logD_sfr(x, q, n, sigma_logsfr):
+    """Scatter in log10 D induced by the measurement error on the galaxy's own
+    logSFR, propagated through the dust law."""
+    return np.abs(dlogD_dlogsfr(x, q, n)) * sigma_logsfr
 
 
 class BalmerDec_JWST_Z21(Likelihood):
@@ -101,29 +99,18 @@ class BalmerDec_JWST_Z21(Likelihood):
         self.logsfr = dec[:, 1] + self.salpeter_shift       # Chabrier -> Salpeter
         self.logD_obs = np.log10(dec[:, 4])                 # D_mean column
 
-        # error model: flag==0 -> nominal self.frac_err; flag!=0 (digitization-
-        # affected, not data-quality) -> flat 20% fractional error. All rows kept.
-        flag = dec[:, 5].astype(int)
-        frac_err_row = np.where(flag == 0, self.frac_err, 0.20)
-        self.sig_logD = frac_err_row / np.log(10.)
+        # Rows carrying no published uncertainty get the flat fraction. Column 5
+        # is the digitization provenance flag; it is NOT used to change the
+        # error. It once selected a second, identical value, so the "inflation"
+        # was a no-op -- and with frac_err free to move it would have inverted,
+        # giving the flagged rows a SMALLER error than the clean ones.
+        self.sig_logD = np.full(len(dec), self.frac_err / np.log(10.))
 
-        # PER-ROW ERRORS, for inputs that publish them (use_row_sigma).
-        #
-        # The flat rule above is right for Sandles+24: those errors were
-        # digitized off a figure, so a flat 20 per cent is the honest statement
-        # of what is recoverable. It is WRONG for a source that publishes real
-        # per-object uncertainties. Tsujita+25 span 0.028-0.389 dex, a factor
-        # 14, and the widest row (DC-842313a, A_V = 2.78 +3.06/-2.53) sits at
-        # the highest logSFR in the sample. Under the flat rule that single
-        # object -- which measures nothing -- would carry 21 per cent of the
-        # sample's Fisher information on q_dust instead of 2 per cent, and the
-        # sample I(q) would be inflated 1.9x.
-        #
-        # Column 6 carries sigma(log10 D) per row, ZERO meaning "use the flat
-        # rule". Sandles rows are zero there, so a default run is byte-identical
-        # to before this switch existed. Asserted rather than defaulted: a
-        # 6-column file with the switch on is a configuration mistake, not a
-        # case to paper over.
+        # PER-ROW ERRORS, for inputs that publish them. Column 6 carries
+        # sigma(log10 D), ZERO meaning "use the flat rule". Sandles rows are zero
+        # there, so a default run is byte-identical to before this switch
+        # existed. Asserted rather than defaulted: a 6-column file with the
+        # switch on is a configuration mistake, not a case to paper over.
         if self.use_row_sigma:
             assert dec.shape[1] >= 7, (
                 f'use_row_sigma is on but {self.data_file} has '
@@ -136,15 +123,20 @@ class BalmerDec_JWST_Z21(Likelihood):
         q = lambda n: (data.mcmc_parameters[n]['current']
                        * data.mcmc_parameters[n]['scale'])
         A1, qd, sigA, natt = q('A1_dust'), q('q_dust'), q('sigma_A'), q('n_att')
-        # switchable z-trends: when a flag is off the parameter is absent from the
-        # .param file and its term is exactly zero (v1 = both flags on).
+        # switchable z-trends: when a flag is off the parameter is absent from
+        # the .param file and its term is exactly zero
         rd = q('r_dust') if self.use_rdust else 0.0
         b1 = q('beta1') if self.use_beta1 else 0.0
-        
-        logD_m = logD_model(self.z, self.logsfr, A1, qd, rd, b1, natt)
-        # pre-floor dust argument, per galaxy, for the truncated scatter
-        x_dust = A1 + qd * (self.logsfr - 1.0) + rd * (self.z - 5.)
-        var = self.sig_logD**2 + sigma_logD_int(x_dust, sigA, natt)**2
+
+        logD_m = logD_model(self.z, self.logsfr, A1, qd, rd, b1, natt,
+                            self.case_b, self.logsfr_piv_dust, self.z_piv)
+        # pre-floor dust argument, per galaxy: the truncated scatter and the
+        # slope indicator both depend on its sign, not on max(0, x)
+        x_dust = (A1 + qd * (self.logsfr - self.logsfr_piv_dust)
+                  + rd * (self.z - self.z_piv))
+        var = (self.sig_logD**2
+               + sigma_logD_int(x_dust, sigA, natt)**2
+               + sigma_logD_sfr(x_dust, qd, natt, self.sigma_logsfr)**2)
         r = self.logD_obs - logD_m
         return (-0.5 * np.sum(r**2 / var + np.log(2 * np.pi * var))
                 - 0.5 * ((natt - self.natt_prior_mean) / self.natt_prior_sigma)**2)
