@@ -628,32 +628,40 @@ def uvlf_data(era, dustz):
     # lensed points with error bars smaller than the likelihood used.
     _lens = np.isin(a[:, 7].astype(int), C.LENSED_IDS['UVLF_JWST_ST_Z21'])
     _floor = np.where(_lens, C.MIN_ERROR_LENSED, C.MIN_ERROR)
-    a[:, 6] = np.maximum(_floor * a[:, 5], a[:, 6])
+    for k in (6, 8):               # sigma_plus, sigma_minus (P2.9): each side floored
+        a[:, k] = np.maximum(_floor * a[:, 5], a[:, k])
     for i in range(len(a)):
         z, M, wdt = a[i, 0], a[i, 3], a[i, 4]
         if AUV(z, M, dustz) == 0.0 and AUV(z, M - wdt / 2, dustz) == 0.0:
             continue
         nw = wdt - AUV(z, M + wdt / 2, dustz) + AUV(z, M - wdt / 2, dustz)
         a[i, 3] -= AUV(z, M, dustz); a[i, 4] = nw
-        a[i, 5] *= wdt / nw; a[i, 6] *= wdt / nw
+        a[i, [5, 6, 8]] *= wdt / nw
     for i in range(len(a)):
         ze, z1, z2 = a[i, 0], a[i, 1], a[i, 2]
         Vr = ((rcom(z2, H_REF, OM_REF)**3 - rcom(z1, H_REF, OM_REF)**3)
               / (rcom(z2, h, Om)**3 - rcom(z1, h, Om)**3))
-        a[i, 5:7] *= Vr
+        a[i, [5, 6, 8]] *= Vr
         a[i, 3] -= 5. * np.log10(rcom(ze, h, Om) / rcom(ze, H_REF, OM_REF))
     return a
 
 
 def half_data():
-    """AP only: the HaLF model predicts OBSERVED luminosity, so no undusting."""
+    """The HaLF rows as the likelihood uses them: the per-dataset error floor
+    (MIN_ERROR, or MIN_ERROR_LENSED for LENSED_IDS['HaLF_JWST_Z21']), then the
+    cosmology conversion. No undusting: the model predicts OBSERVED light.
+    Columns: z_eff z1 z2 logL dlogL Phi sigma_plus dataset sigma_minus."""
     h, Om = cosmo().h(), cosmo().Omega_m()
     a = np.loadtxt(f'{C.DATA_DIR}/HaLF.txt')
+    floor = np.where(np.isin(a[:, 7].astype(int), C.LENSED_IDS['HaLF_JWST_Z21']),
+                     C.MIN_ERROR_LENSED, C.MIN_ERROR)
+    for k in (6, 8):               # sigma_plus, sigma_minus (P2.9): each side floored
+        a[:, k] = np.maximum(floor * a[:, 5], a[:, k])
     for i in range(len(a)):
         z, z1, z2 = a[i, 0], a[i, 1], a[i, 2]
         Vr = ((rcom(z2, H_REF, OM_REF)**3 - rcom(z1, H_REF, OM_REF)**3)
               / (rcom(z2, h, Om)**3 - rcom(z1, h, Om)**3))
-        a[i, 5:7] *= Vr
+        a[i, [5, 6, 8]] *= Vr
         a[i, 3] += 2. * np.log10(rcom(z, h, Om) / rcom(z, H_REF, OM_REF))
     return a
 
@@ -685,7 +693,9 @@ def phi_uvlf(run, zrow, Mgrid, dM, row=None):
     return out
 
 
-def phi_half(run, z1, z2, Lc, dL, row=None):
+def phi_half(run, z1, z2, Lc, dL, row=None, sig_extra=0.):
+    """sig_extra [dex]: an Halpha scatter independent of the UV, added in
+    quadrature inside the convolution. Zero reproduces the fitted model."""
     zk, wv = gl_nodes(z1, z2, cosmo().h(), cosmo().Omega_m())
     lp = line_pars(run, row)
     m = 0.
@@ -699,7 +709,8 @@ def phi_half(run, z1, z2, Lc, dL, row=None):
         th = th_of(run, z, row)
         mu = FC.make_logL_of(th, None, freeze_z=None)('Ha', ls, z) \
             + FC.LOG_LSUN_ERG
-        sHa = FC.sigma_line_dex(th, 'Ha', None, logsfr=ls, z=z, freeze_z=None)
+        sHa = np.hypot(FC.sigma_line_dex(th, 'Ha', None, logsfr=ls, z=z,
+                                         freeze_z=None), sig_extra)
         g = 0.5 * (erf((mu - (Lc - dL / 2)) / (sHa * np.sqrt(2)))
                    - erf((mu - (Lc + dL / 2)) / (sHa * np.sqrt(2))))
         m += wz * simpson(t['H'] * g / dL, x=t['Mh'])
@@ -970,25 +981,66 @@ def _fitted(run, module, dset):
     return True
 
 
-def fig_uvlf(runs, out=None, n_draw=60, which='all', ncol=None, band=True):
+def fig_uvlf(runs, out=None, n_draw=60, which='all', ncol=None, band=True,
+             width=3.4, fs=7.0, xlim=None, ylim=None, chi2='best',
+             band_pct=(16., 84.)):
     """Model against the UV LF data, one panel per redshift.
+
+    SIZED FOR THE PAGE, NOT FOR THE SCREEN. The figure is built at the width it
+    will be printed at -- `width` inches, 3.4 being a PRD single column -- so a
+    7 pt label is 7 pt on paper. The previous version was 9.9 in wide and had to
+    be scaled down by 2.9x to fit a column, which took 9 pt text to 3 pt.
+    Everything that carries a size derives from `fs`.
 
     HST and Donnan SHARE a panel where their redshifts coincide (z = 9, 10).
     They are independent measurements of the same quantity in the same volume
     element, so separating them invites the reader to compare each against the
     model rather than against EACH OTHER -- and their disagreement at z = 10 is
-    the point. Different markers distinguish the source.
+    the point. Marker shape AND fill distinguish the source: a filled dark
+    circle for the JWST-era blank field (Donnan+24), an open grey square for
+    HST, a filled diamond for the lensed sets. Shape alone was not enough at
+    this size.
 
     SOLID = the dataset was in that run's likelihood, DASHED = it was not, so
-    the curve is a prediction. That distinction carries the lensing result and
-    overrides the run's own dash here.
+    the curve is a prediction. ONLY the lensed sets can be unfitted, so in the
+    'unlensed' panel set every curve is solid and the distinction never
+    appears. It used to appear there anyway: the HST panels pass dataset id 2
+    as a sentinel telling phi_uvlf to evaluate at z_eff instead of averaging
+    over a window, and _fitted read that same 2 as "Bouwens+22, lensed, not in
+    this likelihood" -- so all five HST panels were drawn dashed although the
+    HST rows are fitted through UVLF_HST_zle8_ST_Z21. The sentinel and the
+    provenance are now separate variables.
 
     which  'all'       every panel: 9 blank-field + 3 lensed
            'unlensed'  blank field only -> 5 HST + 4 Donnan = a 3x3 grid
            'lensed'    the lensed sets  -> Bouwens x2 + GLIMPSE = a 1x3 row
-    band   shade the 16-84 percentile over posterior draws. A bare median
-           invites the reader to compare a data error bar against a line of
-           zero width; the band is what the fit actually asserts.
+    band   shade the posterior band, with its edges drawn as hairlines: the
+           fit is tight enough that a filled band alone is invisible at column
+           width.
+    band_pct  which percentiles. (16, 84) is the posterior on Phi; (2.5, 97.5)
+           is the same object at 95 per cent and roughly twice as visible,
+           which on a 7-decade axis is the difference between 2 and 4 pixels.
+           NOT a place to add cosmic variance to make the band match the data
+           errors: CV is already inside the published errors, so that would
+           double-count it. A band narrower than the error bars is the expected
+           appearance of a 7-parameter curve averaged over 79 points.
+    chi2   annotate each panel with chi2 over the points IN THAT PANEL,
+           divided by their number. 'best' evaluates at the best-fit sample,
+           matching tab_chi2(at='best') so the figure and the table agree;
+           'median' uses the posterior medians, which is the curve drawn but
+           NOT what the table reports; None turns it off. Only rows that
+           entered the likelihood are counted, so the HST points shown at
+           z = 9, 10 -- above HST_ZLE8_CUT, hence outside the module the run
+           actually used -- are excluded, and a panel with no fitted rows is
+           left unannotated. N is the point count, not a degree-of-freedom
+           count: the parameters are global, so this is not a reduced chi2 and
+           the label does not call it one.
+    xlim   default: the span of the plotted points, padded 0.4 mag.
+    ylim   default: the decades spanned by the plotted points, plus half a
+           decade each way so the end tick labels clear the panel boundary.
+           The axes stay SHARED -- the empty upper decades in the high-z panels
+           are the luminosity function falling, which is the result, not wasted
+           space.
     """
     assert which in ('all', 'unlensed', 'lensed'), which
     # dustz per RUN: it changes the DATA, so a run fitted with it on must not be
@@ -1006,253 +1058,623 @@ def fig_uvlf(runs, out=None, n_draw=60, which='all', ncol=None, band=True):
                     key=lambda t: (t[0], t[1]))
     panels = {'all': blank + lensed, 'unlensed': blank, 'lensed': lensed}[which]
     ncol = ncol or {'all': 4, 'unlensed': 3, 'lensed': 3}[which]
-    # a TIGHT grid: reserving a row for the legend leaves a band of white space
-    # taller than a panel. The legend goes below the grid instead, which
-    # savefig(bbox_inches='tight') includes.
     nrow = int(np.ceil(len(panels) / ncol))
-    fig, axes = plt.subplots(nrow, ncol, figsize=(3.3 * ncol, 2.9 * nrow),
-                             sharex=True, sharey=True)
-    fig.subplots_adjust(wspace=0., hspace=0.)
+
+    # marker per source: SHAPE and FILL together, because at a 1 inch panel two
+    # near-black markers of different shape are one smudge
+    MK = {'JWST':   dict(marker='o', ms=2.6, mfc='0.15', mec='0.15', mew=0.),
+          'HST':     dict(marker='s', ms=2.6, mfc='white', mec='0.45', mew=0.7),
+          'lensed':  dict(marker='D', ms=2.4, mfc='0.35', mec='0.35', mew=0.)}
+
+    # Margins reserved in INCHES, then converted, because subplots_adjust takes
+    # fractions: a fraction tuned on the 3x3 grid leaves the 1x3 row with a
+    # third of the space and drops the legend on top of the x labels.
+    _PANEL = width * 0.99 / ncol          # panel height, in
+    _BOT, _LEG = 0.44, 0.20               # axes bottom, legend anchor, in
+    _H = _PANEL * nrow + _BOT
+    fig, axes = plt.subplots(nrow, ncol, sharex=True, sharey=True,
+                             figsize=(width, _H))
     axes = np.atleast_1d(axes).ravel()
+
+    seenX, seenY = [], []
     for ax, pan in zip(axes, panels):
-        layers = []                     # (X, Y, E, marker, label)
+        # (X, Y, E, dM per row, zrow for THIS layer, marker key). Each layer
+        # needs its own zrow and widths: in a shared panel the Donnan rows are
+        # dV/dz-averaged over their window while the HST rows are evaluated at
+        # z_eff, so one call cannot serve both, and the HST widths vary row to
+        # row where Donnan's do not.
+        layers = []
+        # pred_dset: the dataset whose PROVENANCE decides solid vs dashed, or
+        # None where the question does not arise. Kept apart from zrow[3],
+        # which is the evaluation sentinel phi_uvlf reads.
+        pred_dset = None
         if pan[0] == 'HST':
             z = pan[1]
             m = hst[:, 0] == z
-            layers.append((hst[m, 1], hst[m, 3], hst[m, 4], 's', 'HST'))
-            title, zrow, dM = f'HST $z={z:g}$', (z, z, z, 2), np.median(hst[m, 2])
+            zrow = (z, z, z, 2)
+            layers.append((hst[m, 1], hst[m, 3], np.vstack([hst[m, 4], hst[m, 4]]),
+                           hst[m, 2], zrow, 'HST'))
+            title, dM = f'$z={z:g}$', np.median(hst[m, 2])
         elif pan[0] == 'BOTH':
             z = pan[1]
             m = (jw[:, 7] == 1) & (jw[:, 0] == z)
-            layers.append((jw[m, 3], jw[m, 5], jw[m, 6], 'o', 'Donnan+24'))
+            zrow, dM = (z, jw[m, 1][0], jw[m, 2][0], 1), jw[m, 4][0]
+            layers.append((jw[m, 3], jw[m, 5], np.vstack([jw[m, 8], jw[m, 6]]),
+                           jw[m, 4], zrow, 'JWST'))
             mh = np.isclose(hst[:, 0], z, atol=0.3)
             if mh.any():
-                layers.append((hst[mh, 1], hst[mh, 3], hst[mh, 4], 's', 'HST'))
+                layers.append((hst[mh, 1], hst[mh, 3],
+                               np.vstack([hst[mh, 4], hst[mh, 4]]), hst[mh, 2],
+                               (z, z, z, 2), 'HST'))
             title = f'$z={z:g}$'
-            zrow, dM = (z, jw[m, 1][0], jw[m, 2][0], 1), jw[m, 4][0]
         else:
             dset, ze = pan
             m = (jw[:, 7] == dset) & (jw[:, 0] == ze)
-            layers.append((jw[m, 3], jw[m, 5], jw[m, 6], 'D', DSET_UV[dset]))
-            title = f'{DSET_UV[dset]} $z={ze:g}$'
             zrow, dM = (ze, jw[m, 1][0], jw[m, 2][0], dset), jw[m, 4][0]
+            layers.append((jw[m, 3], jw[m, 5], np.vstack([jw[m, 8], jw[m, 6]]),
+                           jw[m, 4], zrow, 'lensed'))
+            title = f'{DSET_UV[dset]}\n$z={ze:g}$'
+            pred_dset = dset
         allX = np.concatenate([L[0] for L in layers])
-        Mg = np.linspace(allX.min() - .7, allX.max() + .7, 40)
-        dset = zrow[3]
+        Mg = np.linspace(allX.min() - .5, allX.max() + .5, 40)
         for r in runs:
-            pred = (dset in (2, 3)) and not _fitted(r, 'UVLF_JWST_ST_Z21', dset)
+            pred = (pred_dset is not None
+                    and not _fitted(r, 'UVLF_JWST_ST_Z21', pred_dset))
             idx = r.sample(n_draw)
             cur = np.array([phi_uvlf(r, zrow, Mg, dM, r.chain[i]) for i in idx])
+            lo, hi = np.percentile(cur, list(band_pct), axis=0)
             if band:
-                ax.fill_between(Mg, np.percentile(cur, 16, axis=0),
-                                np.percentile(cur, 84, axis=0),
-                                color=r.color, alpha=0.22, lw=0)
-            ax.plot(Mg, np.median(cur, axis=0), color=r.color, lw=1.6,
+                ax.fill_between(Mg, lo, hi, color=r.color, alpha=0.30, lw=0)
+            ax.plot(Mg, np.median(cur, axis=0), color=r.color, lw=1.1,
                     ls='--' if pred else '-')
-        for X, Y, E, mk, _ in layers:
-            ax.errorbar(X, Y, yerr=E, fmt=mk, ms=3.8, color=C_DATA, ls='None',
-                        zorder=5, mfc='none' if mk == 's' else C_DATA)
-        ax.set(yscale='log', ylim=(1e-6, 1e0))
-        # decades only, and drop the two at the very edges: with hspace = 0 the
-        # top label of one panel lands on the bottom label of the one above
-        ax.set_yticks([1e-5, 1e-4, 1e-3, 1e-2, 1e-1])
-        ax.tick_params(direction='in', top=True, right=True)
-        ax.text(0.04, 0.94, title, transform=ax.transAxes, fontsize=8.5,
+        # E is (2, N): [sigma_minus, sigma_plus] (P2.9); symmetric for HST
+        for X, Y, E, _dMa, _zr, key in layers:
+            ax.errorbar(X, Y, yerr=E, ls='None', zorder=5, color=MK[key]['mec'],
+                        elinewidth=0.6, capsize=0., **MK[key])
+            seenX.append(X)
+            # a bar whose lower end is <= 0 has no lower end on a log axis, so
+            # it must not enter the minimum -- clipping it to a small number
+            # instead put that number in, and the axis ran to 1e-31
+            _lo = Y - E[0]
+            seenY.append(np.concatenate([Y, Y + E[1], _lo[_lo > 0]]))
+        ax.set_yscale('log')
+        ax.tick_params(direction='in', top=True, right=True, which='both',
+                       labelsize=fs - 0.5, length=2.2, width=0.5, pad=1.5)
+        ax.yaxis.set_minor_locator(plt.NullLocator())   # a full log comb in a
+        ax.tick_params(which='minor', length=1.2)        # 1 inch panel smears
+        for s in ax.spines.values():
+            s.set_linewidth(0.6)
+        ax.text(0.05, 0.93, title, transform=ax.transAxes, fontsize=fs - 0.5,
                 va='top', ha='left')
-    spare = list(axes[len(panels):])
-    for ax in spare:
+
+        # ---- chi2 over the FITTED points in this panel ---------------------
+        # Evaluated through phi_uvlf, the same call the curve uses, so the
+        # number cannot drift from the model drawn. Grouped by bin width
+        # because phi_uvlf takes a scalar dM and the HST widths vary row to row.
+        #
+        # ONLY ROWS THAT ENTERED THE LIKELIHOOD COUNT. With the JWST block in,
+        # the HST module is UVLF_HST_zle8_ST_Z21, which cuts at HST_ZLE8_CUT --
+        # so the HST points drawn in the z = 9 and z = 10 panels are shown for
+        # comparison but were never fitted, and counting them would make this
+        # the chi2 of something the fit never saw. A panel with no fitted rows
+        # gets no annotation, which is how the lensed panels read under the
+        # baseline.
+        def _fitted_layer(r, key, zl):
+            if key == 'JWST':
+                return _fitted(r, 'UVLF_JWST_ST_Z21', 1)
+            if key == 'lensed':
+                return _fitted(r, 'UVLF_JWST_ST_Z21', pred_dset)
+            if _has_module(r, 'UVLF_HST_zle8_ST_Z21'):
+                return zl <= C.HST_ZLE8_CUT
+            return _has_module(r, 'UVLF_HST_ST_Z21')
+
+        if chi2:
+            _y0 = 0.93 - 0.115 * (title.count('\n') + 1)
+            for _i, r in enumerate(runs):
+                _row = r.best() if chi2 == 'best' else None
+                c2, npt, used = 0., 0, []
+                for X, Y, E, dMa, zr, _k in layers:
+                    if not _fitted_layer(r, _k, zr[0]):
+                        continue
+                    used.append(_k)
+                    for dm in np.unique(dMa):
+                        sel = dMa == dm
+                        mod = phi_uvlf(r, zr, X[sel], float(dm), _row)
+                        # E[1] = sigma_plus, E[0] = sigma_minus (equal for HST)
+                        c2 += float(np.sum(mz.barlow_chi2(mod, Y[sel], E[1][sel],
+                                                          E[0][sel])))
+                        npt += int(sel.sum())
+                if not npt:
+                    continue
+                # The subscript names the datasets that ACTUALLY entered this
+                # number, taken from `used` rather than from the loop variable:
+                # after the loop that variable holds the LAST layer's key, which
+                # in a shared panel is HST -- the one dataset the sum does not
+                # contain. In the shared panels (z = 9, 10, both above
+                # HST_ZLE8_CUT) only the JWST rows are fitted, so the label
+                # comes out JWST on its own without being forced to.
+                _SUB = {'JWST': r'\rm JWST', 'HST': r'\rm HST',
+                        'lensed': r'\rm lens'}
+                _sub = '+'.join(_SUB[k] for k in ('JWST', 'HST', 'lensed')
+                                if k in used)
+                ax.text(0.05, _y0 - 0.115 * _i,
+                        rf'$\chi^2_{{{_sub}}}/N={c2/npt:.1f}$', transform=ax.transAxes,
+                        fontsize=fs - 1.0, va='top', ha='left', color=r.color)
+
+    # ---- limits from the DATA, not from a round number a decade away --------
+    X = np.concatenate(seenX)
+    Y = np.concatenate(seenY)
+    Y = Y[Y > 0]
+    xlim = xlim or (X.max() + 0.4, X.min() - 0.4)
+    # HALF A DECADE of pad, not a tenth: with hspace = 0 a tick label sitting
+    # on the axis limit lands on the label of the panel below it, which is why
+    # the previous version dropped its outermost decades by hand.
+    ylim = ylim or (10**(np.floor(np.log10(Y.min())) - 0.5),
+                    10**(np.ceil(np.log10(Y.max())) + 0.5))
+    axes[0].set(xlim=xlim, ylim=ylim)
+    # every 3 mag and every 2 decades: at a 1 inch panel more labels collide
+    axes[0].xaxis.set_major_locator(plt.MultipleLocator(3))
+    axes[0].yaxis.set_major_locator(plt.LogLocator(base=10., numticks=99,
+                                                   subs=(1.,)))
+    _dec = np.arange(np.ceil(np.log10(ylim[0])), np.floor(np.log10(ylim[1])) + 1)
+    axes[0].set_yticks(10.**_dec[::2])
+
+    for ax in axes[len(panels):]:
         ax.axis('off')
     for k in range(len(panels)):
         ax = axes[k]
         if k % ncol == 0:
-            ax.set_ylabel(r'$\Phi$ [Mpc$^{-3}$ mag$^{-1}$]', fontsize=9)
-        # x label on the LOWEST occupied panel of each column, which is not
-        # simply the last row once the grid carries a legend slot
+            ax.set_ylabel(r'$\Phi_{\rm UV}$ [Mpc$^{-3}$ mag$^{-1}$]', fontsize=fs,
+                          labelpad=1.5)
         if k + ncol >= len(panels):
-            ax.set_xlabel(r'$M_{\rm UV}$', fontsize=9)
+            ax.set_xlabel(r'$M_{\rm UV}$', fontsize=fs, labelpad=1.)
             ax.tick_params(labelbottom=True)
+
     from matplotlib.lines import Line2D
-    h = [Line2D([], [], color=r.color, ls=r.ls, lw=1.8) for r in runs]
-    h += [Line2D([], [], color='0.3', lw=1.8, ls='-'),
-          Line2D([], [], color='0.3', lw=1.8, ls='--'),
-          Line2D([], [], color=C_DATA, marker='o', ls='None', ms=4),
-          Line2D([], [], color=C_DATA, marker='s', ls='None', ms=4, mfc='none'),
-          Line2D([], [], color=C_DATA, marker='D', ls='None', ms=4)]
-    lab = [r.label for r in runs] + ['fitted', 'predicted (not fitted)',
-                                     'Donnan+24', 'HST', 'lensed']
-    # a restricted panel set carries only some of these markers, and a legend
-    # entry with nothing on the page to match it is worse than no entry at all
+    h = [Line2D([], [], color=r.color, ls=r.ls, lw=1.3) for r in runs]
+    lab = [r.label for r in runs]
+    # 'fitted / predicted' is meaningful ONLY where an unfitted dataset is on
+    # the page, which is to say only when a lensed panel is shown.
     _kinds = {p[0] if isinstance(p[0], str) else 'LENS' for p in panels}
-    _drop = set()
-    if 'BOTH' not in _kinds:
-        _drop.add('Donnan+24')
-    if not ({'HST', 'BOTH'} & _kinds):
-        _drop.add('HST')
-    if 'LENS' not in _kinds:
-        _drop |= {'lensed', 'predicted (not fitted)'}
-    h, lab = zip(*[(a, b) for a, b in zip(h, lab) if b not in _drop])
-    # HORIZONTAL, below the grid. One row if it fits, otherwise two; stacking
-    # every entry in a single column was the previous behaviour and made the
-    # legend taller than a panel.
-    # below the grid. With a single row the panels fill the figure, so the
-    # anchor drops to the bottom edge and bbox_inches='tight' expands to it.
-    fig.legend(h, lab, loc='upper center', frameon=False, fontsize=9,
-               ncol=min(len(lab), 4),
-               bbox_to_anchor=(0.5, 0.06 / nrow if nrow > 1 else 0.0))
+    if 'LENS' in _kinds:
+        h += [Line2D([], [], color='0.3', lw=1.3, ls='-'),
+              Line2D([], [], color='0.3', lw=1.3, ls='--')]
+        lab += ['fitted', 'predicted']
+    for key, name in (('JWST', 'JWST'), ('HST', 'HST'), ('lensed', 'lensed')):
+        if (key == 'JWST' and 'BOTH' not in _kinds) \
+           or (key == 'HST' and not ({'HST', 'BOTH'} & _kinds)) \
+           or (key == 'lensed' and 'LENS' not in _kinds):
+            continue
+        h.append(Line2D([], [], ls='None', color=MK[key]['mec'], **MK[key]))
+        lab.append(name)
+
+    # Margins set explicitly so the legend sits a known distance below the
+    # grid. bbox_inches='tight' only crops; it cannot close a gap that the
+    # layout opened, which is what left a band of white here before.
+    fig.subplots_adjust(left=0.155, right=0.995, top=0.995, bottom=_BOT / _H,
+                        wspace=0., hspace=0.)
+    fig.legend(h, lab, loc='upper center', frameon=False, fontsize=fs,
+               ncol=min(len(lab), 4), bbox_to_anchor=(0.575, _LEG / _H),
+               handlelength=1.6, handletextpad=0.5, columnspacing=1.2,
+               borderaxespad=0.)
     if out:
-        fig.savefig(out, dpi=300, bbox_inches='tight')
+        fig.savefig(out, dpi=400, bbox_inches='tight', pad_inches=0.015)
     return fig
 
 
-def fig_half(runs, out=None, n_draw=60):
-    ha = half_data()
-    zbins = sorted({(r[1], r[2], int(r[7]), r[0]) for r in ha})
-    fig, axes = plt.subplots(1, len(zbins), figsize=(3.5 * len(zbins), 3.8),
-                             sharey=True, constrained_layout=True)
-    axes = np.atleast_1d(axes)
-    for ax, (z1, z2, dset, ze) in zip(axes, zbins):
-        s = (ha[:, 1] == z1) & (ha[:, 2] == z2) & (ha[:, 7] == dset)
-        X, Y, E, dL = ha[s, 3], ha[s, 5], ha[s, 6], ha[s, 4][0]
-        Lg = np.linspace(X.min() - .35, X.max() + .35, 26)
-        for r in runs:
-            pred = (dset == 2) and not _fitted(r, 'HaLF_JWST_Z21', dset)
-            idx = r.sample(n_draw)
-            cur = np.array([[phi_half(r, z1, z2, Lc, dL, r.chain[i]) for Lc in Lg]
-                            for i in idx])
-            ax.fill_between(Lg, np.percentile(cur, 16, axis=0),
-                            np.percentile(cur, 84, axis=0), color=r.color,
-                            alpha=0.22, lw=0)
-            ax.plot(Lg, np.median(cur, axis=0), color=r.color, lw=1.5,
-                    ls=':' if pred else '-', label=r.label if ax is axes[0] else None)
-            # where the MEAN relation stops: bins above this are reachable only
-            # by upscattering, which is a property of sigma, not of L(SFR)
-            lp, a = line_pars(r), astro_at_z(r, ze)
-            t = tab(ze)
-            ls = mz.logSFR_from_tables_z21(t, a)
-            mu = mz.logLHa_logSFR(ze, ls, lp['A1'], lp['q'], lp['r'],
-                                  lp['dkappa'], lp['p_Ha'])
-            ax.axvline(mu.max(), color=r.color, ls='--', lw=0.9, alpha=0.7)
-        ax.errorbar(X, Y, yerr=E, fmt='o', ms=4, color=C_DATA, ls='None', zorder=5)
-        ax.set(yscale='log', xlabel=r'$\log_{10} L_{{\rm H}\alpha}$',
-               title=f'{DSET_HA[dset]} $z\\sim{ze:g}$')
-    axes[0].set_ylabel(r'$\Phi$ [Mpc$^{-3}$ dex$^{-1}$]')
-    axes[0].legend(fontsize=7, frameon=False)
-    fig.suptitle('dashed vertical: maximum of the MEAN relation -- data beyond it '
-                 'are reached only by scatter', fontsize=9)
-    if out:
-        fig.savefig(out, dpi=300, bbox_inches='tight')
-    return fig
+def fig_half(runs, out=None, n_draw=60, ncol=2, band=True, width=3.4, fs=7.0,
+             xlim=None, ylim=None, chi2='best', band_pct=(16., 84.),
+             merge=((4.45, 4.50),), mean_stop=True):
+    """Model against the Halpha luminosity function, one panel per redshift.
 
+    Styled to match fig_uvlf: built at the width it will be printed at, all
+    sizes derived from `fs`, limits taken from the data, margins reserved in
+    inches so the legend sits a known distance below the grid.
 
-def fig_decrement(runs, out=None, n_draw=200,
-                  data_file='decrement_sandles_tsujita.txt', zbins=None):
-    """Balmer decrement vs SFR, split by SAMPLE and by REDSHIFT.
+    Marker follows the UV LF convention so the two figures read as one system:
+    a filled dark circle for the blank field (Covelo-Paz+25), a filled diamond
+    for the lensed set (MAGNIF). Solid = fitted, dashed = predicted.
 
-    Marker separates the two samples: Sandles+24 (NIRSpec prism, decrements
-    digitised per object) and Tsujita+25 (ALPINE-CRISTAL-JWST IFU, published
-    per-object errors). They are distinguished because their uncertainties are
-    not the same object -- the likelihood takes a flat fractional error for the
-    first and the published value for the second -- and because a systematic
-    offset between the two samples is the failure mode this figure has to be
-    able to show.
+    merge  z_eff values to draw in ONE panel, as a tuple of tuples. The default
+           merges the Covelo-Paz z = 4.45 bin with MAGNIF's z = 4.50, giving
+           four panels on a 2x2 grid.
 
-    Colour is the redshift bin, and one model curve is drawn per bin at the
-    bin's median redshift, so the r_dust trend is read directly off the figure
-    rather than inferred from a single curve at the sample median.
-
-    Two bands, on the middle bin only, and they mean different things. The
-    inner one is the spread of the MEAN relation across posterior draws --
-    parameter uncertainty. The outer one adds the per-galaxy scatter the
-    likelihood divides by,
-
-        sigma_logD^2 = sigma_int(sigma_A, n_att)^2 + sigma_sfr(q, n_att)^2,
-
-    the truncated dust scatter plus the propagated logSFR error. Without it the
-    reader compares residuals against a band far narrower than the one the chi2
-    was computed with, and every point looks discrepant.
-
-    The Tsujita rows are the ones carrying a per-object sigma in column 6, so
-    that column IS the sample flag -- no second file and no row-count literal.
+           BE AWARE that this is a display choice with no objective criterion
+           behind it. The other pair, Covelo-Paz z = 6.15 ([5.70, 6.60]) and
+           MAGNIF z = 6.30 ([6.00, 6.62]), overlaps just as heavily -- the
+           MAGNIF window is almost entirely inside the Covelo-Paz one in BOTH
+           cases -- so any rule that merges the first pair merges the second
+           too. Merging both would give three panels; merging neither gives
+           five. Pass merge=() or merge=((4.45, 4.50), (6.15, 6.30)) to choose
+           differently.
+    mean_stop  mark where the MEAN L(SFR) relation stops. Bins beyond it are
+           reached only by upward scatter, so they constrain sigma rather than
+           the relation. One line per run, at the panel's representative z.
+    chi2   as in fig_uvlf: over the points in the panel that entered the
+           likelihood, divided by their number. N is 3 to 9 here, so
+           sigma(chi2/N) runs 0.5 to 0.8 -- read these as very noisy.
     """
+    ha = half_data()
+    # (z1, z2, dset, z_eff) per bin, then grouped into panels
+    bins = sorted({(r[1], r[2], int(r[7]), r[0]) for r in ha},
+                  key=lambda t: (t[3], t[2]))
+    _m = {z for g in merge for z in g}
+    groups = []
+    for g in merge:
+        sel = [b for b in bins if any(np.isclose(b[3], z) for z in g)]
+        if sel:
+            groups.append(sel)
+    groups += [[b] for b in bins if not any(np.isclose(b[3], z) for z in _m)]
+    groups.sort(key=lambda G: np.mean([b[3] for b in G]))
+
+    # SHAPE AND FILL, as in fig_uvlf: two dark filled markers of different
+    # shape are one smudge at this size, so the lensed set is drawn open.
+    MK = {1: dict(marker='o', ms=3.2, mfc='0.15', mec='0.15', mew=0.),
+          2: dict(marker='D', ms=3.2, mfc='white', mec='0.15', mew=0.8)}
+    SUB = {1: r'\rm CP', 2: r'\rm MAG'}          # short, for the chi2 subscript
+
+    nrow = int(np.ceil(len(groups) / ncol))
+    _PANEL = width * 0.99 / ncol
+    _BOT, _LEG = 0.44, 0.20
+    _H = _PANEL * nrow + _BOT
+    fig, axes = plt.subplots(nrow, ncol, sharex=True, sharey=True,
+                             figsize=(width, _H))
+    axes = np.atleast_1d(axes).ravel()
+
+    seenX, seenY = [], []
+    for ax, G in zip(axes, groups):
+        rows = {b: ha[(ha[:, 1] == b[0]) & (ha[:, 2] == b[1])
+                      & (ha[:, 7] == b[2])] for b in G}
+        allX = np.concatenate([d[:, 3] for d in rows.values()])
+        Lg = np.linspace(allX.min() - .25, allX.max() + .25, 26)
+        ze_p = float(np.mean([b[3] for b in G]))
+
+        # ---- ONE curve for the panel ---------------------------------------
+        # phi_half returns Phi AVERAGED over a bin of width dL, so the curve
+        # depends on dL as well as on the redshift window -- and more strongly:
+        # across this panel, changing the window alone moves it by up to 39 per
+        # cent, changing dL alone by up to 205. The bin widths are not even
+        # constant within a dataset (MAGNIF at z = 4.5 has dlogL = 1.0, 0.5,
+        # 0.5, 0.5), so no single curve is the right comparison for every
+        # point. The curve is drawn at the NARROWEST dL in the panel, which is
+        # the least smoothed and therefore closest to Phi(L) itself, using that
+        # bin's window; points measured in wider bins are compared against a
+        # more smoothed model in the chi2 below, which does use each row's own
+        # width. Say which in the caption.
+        _b_ref = min(G, key=lambda b: rows[b][:, 4].min())
+        z1r, z2r = _b_ref[0], _b_ref[1]
+        dLr = float(rows[_b_ref][:, 4].min())
+        for r in runs:
+            pred = all(not _fitted(r, 'HaLF_JWST_Z21', b[2]) for b in G)
+            idx = r.sample(n_draw)
+            cur = np.array([[phi_half(r, z1r, z2r, Lc, dLr, r.chain[i])
+                             for Lc in Lg] for i in idx])
+            lo, hi = np.percentile(cur, list(band_pct), axis=0)
+            if band:
+                ax.fill_between(Lg, lo, hi, color=r.color, alpha=0.30, lw=0)
+            ax.plot(Lg, np.median(cur, axis=0), color=r.color, lw=1.1,
+                    ls='--' if pred else '-')
+
+        for b in G:
+            d = rows[b]
+            X, Y, E = d[:, 3], d[:, 5], np.vstack([d[:, 8], d[:, 6]])   # [sigma-, sigma+]
+            ax.errorbar(X, Y, yerr=E, ls='None', zorder=5,
+                        color=MK[b[2]]['mec'], elinewidth=0.6, capsize=0.,
+                        **MK[b[2]])
+            seenX.append(X)
+            _lo = Y - E[0]
+            seenY.append(np.concatenate([Y, Y + E[1], _lo[_lo > 0]]))
+
+        if mean_stop:
+            # where the MEAN relation stops: bins beyond it are reachable only
+            # by upscattering, a property of sigma rather than of L(SFR)
+            for r in runs:
+                lp, a = line_pars(r), astro_at_z(r, ze_p)
+                ls = mz.logSFR_from_tables_z21(tab(ze_p), a)
+                mu = mz.logLHa_logSFR(ze_p, ls, lp['A1'], lp['q'], lp['r'],
+                                      lp['dkappa'], lp['p_Ha'])
+                ax.axvline(float(np.max(mu)), color=r.color, ls=':', lw=0.8,
+                           alpha=0.8)
+
+        title = '$z=' + '$, $z='.join(f'{b[3]:g}' for b in G) + '$'
+        ax.set_yscale('log')
+        ax.tick_params(direction='in', top=True, right=True, which='both',
+                       labelsize=fs - 0.5, length=2.2, width=0.5, pad=1.5)
+        ax.yaxis.set_minor_locator(plt.NullLocator())
+        ax.tick_params(which='minor', length=1.2)
+        for sp in ax.spines.values():
+            sp.set_linewidth(0.6)
+        ax.text(0.05, 0.93, title, transform=ax.transAxes, fontsize=fs - 0.5,
+                va='top', ha='left')
+
+        if chi2:
+            for _i, r in enumerate(runs):
+                _row = r.best() if chi2 == 'best' else None
+                c2, npt, used = 0., 0, []
+                for z1, z2, dset, ze in G:
+                    if not _fitted(r, 'HaLF_JWST_Z21', dset):
+                        continue
+                    used.append(dset)
+                    d = rows[(z1, z2, dset, ze)]
+                    # PER ROW. Taking ha[s, 4][0] applies the first row's width
+                    # to the whole dataset, and MAGNIF at z = 4.5 runs 1.0,
+                    # 0.5, 0.5, 0.5 -- so three of its four points were being
+                    # compared against a model smoothed over four times their
+                    # actual bin.
+                    for Lc, dLi, Yi, Sp, Sm in zip(d[:, 3], d[:, 4], d[:, 5], d[:, 6], d[:, 8]):
+                        mod = phi_half(r, z1, z2, Lc, float(dLi), _row)
+                        c2 += mz.barlow_chi2(float(mod), Yi, Sp, Sm)
+                        npt += 1
+                if not npt:
+                    continue
+                _sub = '+'.join(SUB[d] for d in sorted(set(used)))
+                # TOP RIGHT, opposite the panel label. The luminosity function
+                # falls, so the upper right of every panel is empty while the
+                # upper left holds the brightest point -- at z = 4.5 the MAGNIF
+                # point sits directly under the label.
+                ax.text(0.95, 0.93 - 0.10 * _i,
+                        rf'$\chi^2_{{{_sub}}}/N={c2 / npt:.1f}$',
+                        transform=ax.transAxes, fontsize=fs - 1.0, va='top',
+                        ha='right', color=r.color)
+
+    X = np.concatenate(seenX)
+    Y = np.concatenate(seenY)
+    Y = Y[Y > 0]
+    # Padded from the DATA in dex, not snapped out to the next decade: the
+    # points span 2.4 decades and snapping gave a 5-decade axis.
+    axes[0].set(xlim=xlim or (X.min() - 0.15, X.max() + 0.15),
+                # ASYMMETRIC: more headroom at the top, because the panel
+                # label and the chi2 sit in the upper left and the brightest
+                # points reach it -- at z = 4.5 the MAGNIF point and its bar
+                # ran straight through the annotation.
+                ylim=ylim or (10**(np.log10(Y.min()) - 0.30),
+                              10**(np.log10(Y.max()) + 0.75)))
+    axes[0].xaxis.set_major_locator(plt.MultipleLocator(1))
+    _yl = np.log10(axes[0].get_ylim())
+    # every decade while the range is short enough to label, else every second;
+    # a tick within 0.12 dex of a limit is dropped, or its label lands on the
+    # label of the panel across the shared boundary
+    _dec = np.arange(np.ceil(_yl[0]), np.floor(_yl[1]) + 1)
+    _dec = _dec[(_dec > _yl[0] + 0.12) & (_dec < _yl[1] - 0.12)]
+    axes[0].set_yticks(10.**(_dec if _yl[1] - _yl[0] <= 5.2 else _dec[::2]))
+
+    for ax in axes[len(groups):]:
+        ax.axis('off')
+    for k in range(len(groups)):
+        if k % ncol == 0:
+            axes[k].set_ylabel(r'$\Phi_{\rm H\alpha}$ [Mpc$^{-3}$ dex$^{-1}$]', fontsize=fs,
+                               labelpad=1.5)
+        if k + ncol >= len(groups):
+            axes[k].set_xlabel(r'$\log_{10}(L_{{\rm H}\alpha}/{\rm erg\,s^{-1}})$',
+                               fontsize=fs, labelpad=1.)
+            axes[k].tick_params(labelbottom=True)
+
+    from matplotlib.lines import Line2D
+    h = [Line2D([], [], color=r.color, ls=r.ls, lw=1.3) for r in runs]
+    lab = [r.label for r in runs]
+    for d in sorted({b[2] for G in groups for b in G}):
+        h.append(Line2D([], [], ls='None', color=MK[d]['mec'], **MK[d]))
+        lab.append(DSET_HA[d].split(' (')[0])
+    if mean_stop:
+        h.append(Line2D([], [], color='0.3', ls=':', lw=0.9))
+        lab.append('mean relation ends')
+
+    fig.subplots_adjust(left=0.155, right=0.995, top=0.995, bottom=_BOT / _H,
+                        wspace=0., hspace=0.)
+    fig.legend(h, lab, loc='upper center', frameon=False, fontsize=fs,
+               ncol=min(len(lab), 2), bbox_to_anchor=(0.575, _LEG / _H),
+               handlelength=1.6, handletextpad=0.5, columnspacing=1.2,
+               borderaxespad=0.)
+    if out:
+        fig.savefig(out, dpi=400, bbox_inches='tight', pad_inches=0.015)
+    return fig
+
+
+def fig_decrement(runs, out=None, n_draw=200, ncol=1, band=True, width=3.4,
+                  fs=7.0, height=3.8, xlim=None, ylim=None, chi2='best',
+                  band_pct=(16., 84.), scatter=True, zbins=None,
+                  data_file='decrement_sandles_tsujita.txt'):
+    """Balmer decrement vs SFR, one panel per redshift bin.
+
+    Styled to match fig_uvlf and fig_half: built at the width it is printed at,
+    sizes derived from `fs`, limits taken from the data, margins in inches.
+    ncol=1 stacks the three bins for a single column; ncol=3, width=7.0,
+    height=1.8 puts them side by side for a full-width figure.
+
+    height  TOTAL figure height, in, legend included. The default 3.8 is the
+            saved height of fig_uvlf at width = 3.4.
+
+    Marker = sample, as in the LF figures: a filled dark circle for Sandles+24,
+    an open diamond for Tsujita+25. They are kept apart because their errors
+    are not the same object -- a flat 20 per cent for the digitised Sandles rows,
+    the published value for Tsujita -- and because an offset between the two
+    samples is the failure mode this figure has to be able to show.
+
+    LOG y-AXIS. The likelihood is Gaussian in log10 D, so on a log axis the
+    error bars are the ones the fit used (symmetric) and the model is straight
+    above the dust switch-on and flat below it. One Tsujita row has D = 7.0
+    with sigma = 0.39 dex; on a linear axis it alone set the top of every panel.
+
+    Two bands, answering different questions:
+      dark   where the MEAN relation is: its spread over posterior draws.
+             Shrinks as data are added.
+      light  (scatter=True) where individual GALAXIES are: the posterior
+             PREDICTIVE band. Each draw's mean is scattered by that draw's own
+             per-galaxy scatter, sigma_int^2 + sigma_sfr^2, and band_pct is
+             taken over the pooled realisations. It contains the dark band by
+             construction and does not shrink with more data.
+    Residuals of individual points are to be read against the light band plus
+    their own bars (sigma_meas), which is exactly the variance the chi2 uses.
+    The light band is NOT the scatter at the median parameters added around
+    the median curve: that version is narrower than the dark band wherever the
+    parameter uncertainty exceeds the scatter (log SFR > 2 here) and hides.
+
+    One curve per panel, at the MEDIAN redshift of the galaxies in the bin, so
+    the r_dust and beta1 trends are read directly off the figure.
+
+    chi2   'best' -> chi2/N at the best fit, over the galaxies in the panel that
+           entered the likelihood, with the same variance the likelihood uses
+           (sigma_meas^2 + sigma_int^2 + sigma_sfr^2). The Tsujita rows count
+           only for runs with dec_tsujita on. None -> no annotation.
+    """
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    from matplotlib.ticker import NullLocator, FormatStrFormatter
+
     dec = np.loadtxt(f'{C.DATA_DIR}/{data_file}')
     z_d, ls_d, D_d = dec[:, 0], dec[:, 1] + C.CHABRIER_TO_SALPETER, dec[:, 4]
-    sig_lo = np.full(len(dec), C.DEC_FRAC_ERR / np.log(10.))
-    is_tsu = np.zeros(len(dec), bool)
-    if dec.shape[1] >= 7:
-        is_tsu = dec[:, 6] > 0.
-        sig_lo = np.where(is_tsu, dec[:, 6], sig_lo)
+    # column 6 > 0 marks a Tsujita row and carries its published sigma(log10 D)
+    is_tsu = dec[:, 6] > 0.
+    sig_d = np.where(is_tsu, dec[:, 6], C.DEC_FRAC_ERR / np.log(10.))
 
-    # Redshift bins. The default splits the sample into three roughly equal
-    # groups at round redshifts; pass zbins to match the text.
     zbins = zbins or [(3.9, 4.5), (4.5, 5.5), (5.5, 7.1)]
-    zcol = [PALETTE[4], PALETTE[2], PALETTE[1]]     # blue, orange, red
-    sg = np.linspace(ls_d.min() - .3, ls_d.max() + .5, 60)
-    fig, ax = plt.subplots(figsize=(6.6, 4.4), constrained_layout=True)
+    xlim = xlim or (ls_d.min() - 0.15, ls_d.max() + 0.15)
+    sg = np.linspace(xlim[0], xlim[1], 60)
+    rng = np.random.default_rng(7)           # predictive realisations
+    n_real = 20                               # per posterior draw
 
-    # ---- the fit, one curve per redshift bin ----
-    for r in runs:
-        if not r.has('n_att'):
-            continue
-        idx = r.sample(n_draw)
-        lp0 = line_pars(r)
-        for k, (z1, z2) in enumerate(zbins):
-            m = (z_d >= z1) & (z_d < z2)
-            if not m.any():
+    MK = {False: dict(marker='o', ms=3.2, mfc='0.15', mec='0.15', mew=0.),
+          True: dict(marker='D', ms=3.0, mfc='white', mec='0.15', mew=0.8)}
+    LAB = {False: 'Sandles+24', True: 'Tsujita+25'}
+
+    nrow = int(np.ceil(len(zbins) / ncol))
+    _L, _R = 0.13, 0.995                     # axes edges, fractions of width
+    # legend INSIDE the figure, so the saved height is `height`: two legend
+    # rows need ~0.28 in below the anchor
+    _BOT, _LEG = 0.62, 0.31                  # axes bottom, legend anchor, in
+    _TOP = 0.03
+    _H = height
+    fig, axes = plt.subplots(nrow, ncol, sharex=True, sharey=True,
+                             figsize=(width, _H), squeeze=False)
+    axes = axes.ravel()
+
+    for ax, (z1, z2) in zip(axes, zbins):
+        m = (z_d >= z1) & (z_d < z2)
+        zc = float(np.median(z_d[m]))
+
+        # ---- model, one curve per run -------------------------------------
+        for r in runs:
+            if not r.has('n_att'):
                 continue
-            zc = float(np.median(z_d[m]))
-            cur = []
-            for i in idx:
+            cur, pred = [], []
+            for i in r.sample(n_draw):
                 p = line_pars(r, r.chain[i])
-                cur.append(10**mz.logD_model(zc, sg, p['A1'], p['q'], p['r'],
-                                             p['beta1'], p['n_att']))
+                mu = mz.logD_model(zc, sg, p['A1'], p['q'], p['r'],
+                                   p['beta1'], p['n_att'])
+                cur.append(10**mu)
+                # this draw's per-galaxy scatter, as in the likelihood minus
+                # sigma_meas (the data bars carry that)
+                x_dust = (p['A1'] + p['q'] * (sg - C.LOGSFR_PIV_DUST)
+                          + p['r'] * (zc - C.Z_PIV))
+                s_tot = np.hypot(
+                    mz.sigma_logD_int(x_dust, p['sigma_A'], p['n_att']),
+                    mz.sigma_logD_sfr(x_dust, p['q'], p['n_att'], p['sigma_A'], C.SIGMA_LOGSFR_DEC))
+                pred.append(10**(mu + s_tot
+                                 * rng.standard_normal((n_real, len(sg)))))
             cur = np.array(cur)
             med = np.median(cur, axis=0)
-            ax.plot(sg, med, color=zcol[k], lw=1.8, zorder=4,
-                    label=f'$z={z1:g}-{z2:g}$  (fit at $z={zc:.1f}$)')
-            if k != 1:
-                continue
-            # the middle bin carries the two bands, so the eye has one place to
-            # read the width rather than three overlapping sets
-            ax.fill_between(sg, np.percentile(cur, 16, axis=0),
-                            np.percentile(cur, 84, axis=0),
-                            color=zcol[k], alpha=0.30, lw=0, zorder=2)
-            x_dust = (lp0['A1'] + lp0['q'] * (sg - C.LOGSFR_PIV_DUST)
-                      + lp0['r'] * (zc - C.Z_PIV))
-            s_tot = np.hypot(
-                mz.sigma_logD_int(x_dust, lp0['sigma_A'], lp0['n_att']),
-                mz.sigma_logD_sfr(x_dust, lp0['q'], lp0['n_att'],
-                                  C.SIGMA_LOGSFR_DEC))
-            ax.fill_between(sg, med * 10**(-s_tot), med * 10**(+s_tot),
-                            color=zcol[k], alpha=0.12, lw=0, zorder=1)
+            if scatter:
+                plo, phi = np.percentile(np.concatenate(pred),
+                                         list(band_pct), axis=0)
+                ax.fill_between(sg, plo, phi, color=r.color, alpha=0.12, lw=0,
+                                zorder=1)
+            if band:
+                lo, hi = np.percentile(cur, list(band_pct), axis=0)
+                ax.fill_between(sg, lo, hi, color=r.color, alpha=0.30, lw=0,
+                                zorder=2)
+                ax.plot(sg, lo, color=r.color, lw=0.35, alpha=0.9, zorder=2)
+                ax.plot(sg, hi, color=r.color, lw=0.35, alpha=0.9, zorder=2)
+            ax.plot(sg, med, color=r.color, lw=1.1, ls=r.ls, zorder=4)
 
-    # ---- the data, marker = sample, colour = redshift bin ----
-    for mk, mfc, lab, sel in (('o', None, 'Sandles+24', ~is_tsu),
-                              ('s', 'none', 'Tsujita+25', is_tsu)):
-        if not sel.any():
-            continue
-        for k, (z1, z2) in enumerate(zbins):
-            m = sel & (z_d >= z1) & (z_d < z2)
-            if not m.any():
-                continue
-            ax.errorbar(ls_d[m], D_d[m], yerr=D_d[m] * (10**sig_lo[m] - 1.),
-                        fmt=mk, ms=4.5, mfc=mfc or zcol[k], mec=zcol[k],
-                        color=zcol[k], ls='None', elinewidth=0.8, zorder=3)
-        ax.plot([], [], mk, ms=5, color='0.35',
-                mfc='none' if mfc else '0.35', label=lab)
+        # ---- data: bars are sigma_meas, asymmetric in D, symmetric in log D -
+        for tsu in (False, True):
+            s = m & (is_tsu == tsu)
+            ax.errorbar(ls_d[s], D_d[s],
+                        yerr=[D_d[s] * (1. - 10**-sig_d[s]),
+                              D_d[s] * (10**sig_d[s] - 1.)],
+                        ls='None', color='0.15', elinewidth=0.6, capsize=0.,
+                        zorder=5, **MK[tsu])
 
-    ax.axhline(mz.CASE_B_DECREMENT, color='k', ls='--', lw=1.2,
-               label=f'Case B = {mz.CASE_B_DECREMENT}')
-    ax.set(xlabel=r'$\log_{10}\,$SFR $[M_\odot\,{\rm yr}^{-1}]$',
-           ylabel=r'H$\alpha$/H$\beta$')
-    # framed on the MEASUREMENTS, not on the error bars: one Tsujita row has a
-    # 1-sigma interval several times the sample range, and letting matplotlib
-    # autoscale to it compresses every other point into the bottom fifth of the
-    # axes. The bar is still drawn and simply runs off the top.
-    ax.set_ylim(0., 1.15 * float(D_d.max()))
-    ax.legend(fontsize=8, frameon=False, ncol=2)
+        ax.axhline(mz.CASE_B_DECREMENT, color='0.35', ls='--', lw=0.7, zorder=0)
+        ax.set_yscale('log')
+        ax.tick_params(direction='in', top=True, right=True, which='both',
+                       labelsize=fs - 0.5, length=2.2, width=0.5, pad=1.5)
+        for sp in ax.spines.values():
+            sp.set_linewidth(0.6)
+        ax.text(0.04, 0.92, rf'${z1:g}\leq z<{z2:g}$', transform=ax.transAxes,
+                fontsize=fs - 0.5, va='top', ha='left')
+
+        if chi2:
+            for _i, r in enumerate(runs):
+                if not r.has('n_att'):
+                    continue
+                lp = line_pars(r, r.best())
+                s = m & (~is_tsu | bool(r.flags.get('dec_tsujita', True)))
+                mod = mz.logD_model(z_d[s], ls_d[s], lp['A1'], lp['q'],
+                                    lp['r'], lp['beta1'], lp['n_att'])
+                x = (lp['A1'] + lp['q'] * (ls_d[s] - C.LOGSFR_PIV_DUST)
+                     + lp['r'] * (z_d[s] - C.Z_PIV))
+                var = (sig_d[s]**2
+                       + mz.sigma_logD_int(x, lp['sigma_A'], lp['n_att'])**2
+                        + mz.sigma_logD_sfr(x, lp['q'], lp['n_att'], lp['sigma_A'],C.SIGMA_LOGSFR_DEC)**2)
+                c2 = float(np.sum((np.log10(D_d[s]) - mod)**2 / var))
+                # BOTTOM right: the top right holds the D = 7 Tsujita point
+                # of the middle panel, and on a log axis nothing reaches
+                # D < 2 at high SFR in any panel
+                ax.text(0.96, 0.05 + 0.12 * _i,
+                        rf'$\chi^2/N={c2 / s.sum():.1f}$',
+                        transform=ax.transAxes, fontsize=fs - 1.0,
+                        va='bottom', ha='right', color=r.color)
+
+    # ---- limits from the DATA, padded in dex -------------------------------
+    _lo = np.log10(D_d.min()) - 0.05
+    _hi = np.log10(D_d.max()) + 0.06        # headroom for the panel label
+    axes[0].set(xlim=xlim, ylim=ylim or (10**_lo, 10**_hi))
+    axes[0].xaxis.set_major_locator(plt.MultipleLocator(1))
+    _yl = axes[0].get_ylim()
+    axes[0].set_yticks([t for t in (1.5, 2, 3, 4, 5, 6) if _yl[0] < t < _yl[1]])
+    axes[0].yaxis.set_major_formatter(FormatStrFormatter('%g'))
+    axes[0].yaxis.set_minor_locator(NullLocator())
+
+    for ax in axes[len(zbins):]:
+        ax.axis('off')
+    # one y label, on the middle row, rather than three identical ones
+    axes[(nrow // 2) * ncol].set_ylabel(r'H$\alpha$/H$\beta$', fontsize=fs,
+                                        labelpad=1.5)
+    for k in range(len(zbins)):
+        if k + ncol >= len(zbins):
+            axes[k].set_xlabel(r'$\log_{10}({\rm SFR}/M_\odot\,{\rm yr}^{-1})$',
+                               fontsize=fs, labelpad=1.)
+            axes[k].tick_params(labelbottom=True)
+
+    # the dark band sits UNDER the line in the legend too, so the legend says
+    # which band is the mean relation and which the galaxies
+    h, lab = [], []
+    for r in runs:
+        if r.has('n_att'):
+            h.append((Patch(color=r.color, alpha=0.30, lw=0) if band else
+                      Patch(alpha=0.),
+                      Line2D([], [], color=r.color, ls=r.ls, lw=1.3)))
+            lab.append(r.label)
+    if scatter and h:
+        h.append(Patch(color=runs[0].color, alpha=0.12, lw=0))
+        lab.append('+ galaxy scatter')
+    for tsu in (False, True):
+        h.append(Line2D([], [], ls='None', color='0.15', **MK[tsu]))
+        lab.append(LAB[tsu])
+    h.append(Line2D([], [], color='0.35', ls='--', lw=0.8))
+    lab.append('Case B')
+
+    fig.subplots_adjust(left=_L, right=_R, top=1. - _TOP / _H,
+                        bottom=_BOT / _H, wspace=0., hspace=0.)
+    fig.legend(h, lab, loc='upper center', frameon=False, fontsize=fs,
+               ncol=3, bbox_to_anchor=(0.5 * (_L + _R), _LEG / _H),
+               handlelength=1.6, handletextpad=0.5, columnspacing=1.0,
+               borderaxespad=0.)
     if out:
-        fig.savefig(out, dpi=300, bbox_inches='tight')
+        fig.savefig(out, dpi=400, bbox_inches='tight', pad_inches=0.015)
     return fig
+
 
 
 def fig_xi_ion(runs, zs=(5., 7., 9.), out=None, n_draw=120, xi_obs=(25.4, 25.8),
@@ -1274,7 +1696,7 @@ def fig_xi_ion(runs, zs=(5., 7., 9.), out=None, n_draw=120, xi_obs=(25.4, 25.8),
     unrestricted panel is 5-8 dex tall and the interesting decade occupies a
     tenth of it. Passing mh_lim=None restores the full range.
     """
-    Q_PER_L = 1. / 1.37e-12          # Case B, 1e4 K, ne = 100 cm^-3
+    Q_PER_L = 1. / C.ERG_PER_HA
     fig, ax = plt.subplots(figsize=(6.8, 4.6), constrained_layout=True)
 
     def _logxi(z, ls, lp, dust=True):
@@ -1499,92 +1921,152 @@ def fig_halo_coverage(run, z=5.0, out=None, extra=None):
     return fig
 
 
-def fig_covariance(runs, params=None, out=None, blocks=None, ratios=True):
-    """Correlation matrices, one panel per run, on a shared symmetric scale.
+def fig_covariance(run, params=None, out=None, ratios=False, width=3.4, fs=7.0,
+                   digits=2, lead0=False):
+    """Correlation matrix of one run, blocks labelled by the likelihoods their
+    parameters enter. Built at single-column width, sizes from `fs`.
 
-    Printed numbers are unreadable past about six parameters; the eye finds
-    block structure in a matrix and cannot find it in a table. The point is
-    which BLOCKS talk to each other: the backbone is strongly inter-correlated
-    (log10_epsstar with sigma_MUV at r ~ -0.9), the line sector has its own
-    structure, and the two are nearly independent -- which IS the separability
-    result, seen directly rather than inferred from a table of shifts.
+    The point is which BLOCKS talk to each other. The eye finds block structure
+    in a matrix and cannot find it in a table of numbers.
 
-    The FULL square is drawn, not a triangle: with labelled blocks the eye
-    reads the off-diagonal rectangles (backbone x line, line x ratios) as
-    easily as the diagonal ones, and half a matrix makes that comparison
-    awkward.
+    BLOCKS ARE DERIVED, NOT WRITTEN. For this run's own flags,
+    config.experiments() and config.use_nuisance() give the parameter list each
+    likelihood module is handed. Parameters read by the same set of modules form
+    one block, outlined on the diagonal and labelled above the matrix with that
+    set: for the joint baseline "UV + Halpha LF" (the backbone), "Halpha LF"
+    (calibration and scatter), "Halpha LF + D" (the dust law) and "D" (beta1),
+    D being the Balmer decrement. A run without the decrement loses the D blocks.
+    The A1 prior of Covelo-Paz+25 is imposed inside the Halpha LF module, so it
+    counts under "Halpha LF"; say so in the caption.
 
-    `blocks` is a list of (label, [parameter names]) pairs.
+    Every off-diagonal cell carries its value to `digits` decimals, in a font
+    sized to the cell, without the leading zero unless lead0=True (".51",
+    "-.72"). The diagonal is 1 by definition and is greyed out.
 
-    With ratios=True the [OIII]/[OII] calibration parameters are appended as a
-    fourth block. They are fitted SEPARATELY (notebook 05), so their
-    cross-correlation with the MCMC parameters is zero BY CONSTRUCTION -- shown
-    hatched, because a blank block would look like a measurement of
-    independence rather than an assumption of it.
+    ratios    append the [OIII]/[OII] calibration (notebook 05). It is fitted
+              SEPARATELY, so its cross-correlation with the MCMC parameters is
+              zero BY CONSTRUCTION -- drawn hatched and left without numbers.
+              Columns are selected BY NAME from the draws-file header: the
+              previous version took the first six columns and labelled them
+              a0 a1 a2 b0 b1 b2, but the file order is a0 a1 a2 aq b0 b1 b2, so
+              three labels were wrong and b2 was dropped.
     """
-    params = params or [n for n in runs[0].cols
-                        if n not in ('mult', 'mloglkl', 'sigma8', 'Omega_m')]
-    RAT = ['a0', 'a1', 'a2', 'b0', 'b1', 'b2']
-    rr = None
+    from matplotlib.patches import Rectangle
+    from matplotlib.textpath import TextPath
+
+    f = C.Flags(**run.flags)
+    OBS = {'UVLF': 'UV', 'HaLF': 'Ha', 'BalmerDec': 'D'}
+    reads = {}                                   # observable -> set of params
+    for mod in C.experiments(f):
+        reads.setdefault(OBS[mod.split('_')[0]], set()).update(
+            C.use_nuisance(f, mod))
+
+    pp = params or [n for n in run.cols
+                    if any(n in s for s in reads.values())]
+    # group by the set of likelihoods read, keeping chain order inside a group
+    pat = {q: frozenset(o for o in reads if q in reads[o]) for q in pp}
+    groups = list(dict.fromkeys(pat[q] for q in pp))
+    pp = [q for g in groups for q in pp if pat[q] == g]
+
+    X = np.column_stack([run.col(q) for q in pp])
+    Xc = X - np.average(X, axis=0, weights=run.w)
+    cov = (Xc * run.w[:, None]).T @ Xc / run.w.sum()
+    sd = np.sqrt(np.diag(cov))
+    cor = cov / np.outer(sd, sd)
+    labels = [LATEX[q] for q in pp]
+    blocks = [pat[q] for q in pp]                # one entry per row
+
+    k = len(pp)
     if ratios:
-        f = f'{C.CHAIN_DIR}/R3R2/r3r2_posterior_draws.txt'
-        if os.path.exists(f):
-            rr, _ = C.read_draws(f, pivot_sfr=C.LOGSFR_PIV_RATIO, pivot_z=C.Z_PIV)
-            rr = np.asarray(rr)[:, :6]
-    n = len(runs)
-    fig, axes = plt.subplots(1, n, figsize=(5.4 * n, 5.0),
-                             constrained_layout=True, squeeze=False)
-    for ax, r in zip(axes[0], runs):
-        pp = [q for q in params if q in r.cols]
-        X = np.column_stack([r.col(q) for q in pp])
-        mu = np.average(X, axis=0, weights=r.w)
-        Xc = X - mu
-        cov = (Xc * r.w[:, None]).T @ Xc / r.w.sum()
-        sd = np.sqrt(np.diag(cov))
-        cor = cov / np.outer(sd, sd)
-        names = list(pp)
-        if rr is not None:
-            k = len(pp)
-            cr = np.corrcoef(rr, rowvar=False)
-            big = np.zeros((k + 6, k + 6))
-            big[:k, :k] = cor
-            big[k:, k:] = cr                  # off-diagonal stays 0: separate fits
-            cor, names = big, pp + RAT
-        im = ax.imshow(cor, cmap='RdBu_r', vmin=-1, vmax=1)
-        if rr is not None:                    # mark the by-construction zeros
-            k = len(pp)
-            for xy, w, h in (((k - 0.5, -0.5), 6, k), ((-0.5, k - 0.5), k, 6)):
-                ax.add_patch(plt.Rectangle(xy, w, h, fill=False, hatch='//',
-                                           ec='0.75', lw=0))
-        ax.set(xticks=range(len(names)), yticks=range(len(names)))
-        ax.set_xticklabels([LATEX.get(q, q) for q in names], rotation=90, fontsize=7)
-        ax.set_yticklabels([LATEX.get(q, q) for q in names], fontsize=7)
-        ax.set_title(r.label, fontsize=10)
-        for i in range(len(names)):
-            for j in range(len(names)):
-                if i != j and abs(cor[i, j]) >= 0.5:
-                    ax.text(j, i, f'{cor[i, j]:+.2f}', ha='center', va='center',
-                            fontsize=5.5,
-                            color='white' if abs(cor[i, j]) > 0.7 else 'black')
-        # labelled blocks. A box with no label only says "these belong
-        # together"; the label says WHICH sector, which is the whole point of
-        # grouping them.
-        bl = list(blocks or [])
-        if rr is not None:
-            bl = bl + [('line ratios', RAT)]
-        for nm, b in bl:
-            k = [names.index(q) for q in b if q in names]
-            if len(k) < 2:
+        RAT = ['a0', 'a1', 'a2', 'aq', 'b0', 'b1', 'b2']
+        rr, hdr = C.read_draws(f'{C.CHAIN_DIR}/R3R2/r3r2_posterior_draws.txt',
+                               pivot_sfr=C.LOGSFR_PIV_RATIO, pivot_z=C.Z_PIV)
+        rr = np.asarray(rr)[:, [hdr.index(q) for q in RAT]]
+        big = np.zeros((k + len(RAT),) * 2)
+        big[:k, :k] = cor
+        big[k:, k:] = np.corrcoef(rr, rowvar=False)
+        cor = big
+        labels += [_R.PAR_TEX[q] for q in RAT]
+        blocks += [frozenset({'ratios'})] * len(RAT)
+    n = len(labels)
+
+    def block_label(g):
+        lf = [t for o, t in (('UV', 'UV'), ('Ha', r'H$\alpha$')) if o in g]
+        parts = ([' + '.join(lf) + ' LF'] if lf else []) \
+            + (['$D$'] if 'D' in g else []) \
+            + (['line ratios'] if 'ratios' in g else [])
+        return ' + '.join(parts)
+
+    # ---- layout in inches ---------------------------------------------------
+    _L, _T, _B = 0.62, 0.20, 0.64       # y labels, block labels, x labels
+    _R = 0.50                           # gap + colour bar + its ticks and label
+    _M = width - _L - _R                # matrix side
+    _c = _M / n                         # cell, in
+    _H = _T + _M + _B
+    fig = plt.figure(figsize=(width, _H))
+    ax = fig.add_axes([_L / width, _B / _H, _M / width, _M / _H])
+    cax = fig.add_axes([(_L + _M + 0.06) / width, _B / _H, 0.07 / width,
+                        _M / _H])
+
+    cmap = plt.get_cmap('RdBu_r').copy()
+    cmap.set_bad('0.82')
+    show = cor.copy()
+    np.fill_diagonal(show, np.nan)
+    im = ax.imshow(show, cmap=cmap, vmin=-1, vmax=1, interpolation='none')
+    ax.set_xticks(range(n))
+    ax.set_yticks(range(n))
+    ax.set_xticklabels(labels, rotation=90, fontsize=fs - 0.5)
+    ax.set_yticklabels(labels, fontsize=fs - 0.5)
+    ax.tick_params(length=0, pad=1.5)
+    for sp in ax.spines.values():
+        sp.set_linewidth(0.6)
+
+    # ---- a number in every cell ---------------------------------------------
+    # the widest string, e.g. "-.88", MEASURED in the current font at 1 pt,
+    # so the font is the largest that fills 78 per cent of a cell. The leading
+    # zero is dropped (lead0=False): |r| <= 1, so it carries no information and
+    # costs a quarter of the width.
+    _z = '0' if lead0 else ''
+    _w1 = TextPath((0, 0), '−' + _z + '.' + '8' * digits,
+                   size=1).get_extents().width
+    _fn = min(fs - 1.5, 0.78 * _c * 72. / _w1)
+    print(f'fig_covariance: {n} parameters, cell {_c * 72.:.1f} pt, '
+          f'numbers at {_fn:.1f} pt')
+    for i in range(n):
+        for j in range(n):
+            if i == j or (ratios and (i < k) != (j < k)):
                 continue
-            lo, hi = min(k) - 0.5, max(k) + 0.5
-            ax.add_patch(plt.Rectangle((lo, lo), hi - lo, hi - lo, fill=False,
-                                       ec='0.15', lw=1.8, zorder=4))
-            ax.text(0.5 * (lo + hi), lo - 0.35, nm, ha='center', va='bottom',
-                    fontsize=7.5, color='0.15', zorder=5,
-                    bbox=dict(fc='white', ec='none', pad=0.8, alpha=0.85))
-    fig.colorbar(im, ax=axes[0], shrink=0.75, label='correlation')
+            v = np.round(cor[i, j], digits) + 0.     # no "-0.00"
+            s = f'{v:.{digits}f}'
+            s = s if lead0 else s.replace('0.', '.', 1)
+            ax.text(j, i, s.replace('-', '−'),
+                    ha='center', va='center', fontsize=_fn,
+                    color='white' if abs(cor[i, j]) > 0.6 else 'black')
+    if ratios:
+        for xy, w, h in (((k - 0.5, -0.5), n - k, k), ((-0.5, k - 0.5), k, n - k)):
+            ax.add_patch(Rectangle(xy, w, h, fill=False, hatch='////',
+                                   ec='0.7', lw=0))
+
+    # ---- blocks: outlined on the diagonal, named above the matrix -----------
+    starts = [0] + [i for i in range(1, n) if blocks[i] != blocks[i - 1]] + [n]
+    for a, b in zip(starts[:-1], starts[1:]):
+        ax.add_patch(Rectangle((a - 0.5, a - 0.5), b - a, b - a, fill=False,
+                               ec='0.1', lw=0.9, zorder=4))
+        # a bracket over the block's columns, and its label on top
+        ax.plot([a - 0.4, b - 0.6], [-0.9, -0.9], color='0.1', lw=0.7,
+                clip_on=False, solid_capstyle='butt')
+        ax.text(0.5 * (a + b) - 0.5, -1.1, block_label(blocks[a]),
+                ha='center', va='bottom', fontsize=fs - 1.0, clip_on=False)
+
+    # the brackets sit outside the image; keep the plot from autoscaling to them
+    ax.set(xlim=(-0.5, n - 0.5), ylim=(n - 0.5, -0.5))
+
+    cb = fig.colorbar(im, cax=cax, ticks=[-1, -0.5, 0, 0.5, 1])
+    cb.ax.tick_params(labelsize=fs - 1.0, length=2, width=0.5, pad=1)
+    cb.outline.set_linewidth(0.5)
+    cb.set_label('correlation coefficient', fontsize=fs - 0.5, labelpad=2)
     if out:
-        fig.savefig(out, dpi=300, bbox_inches='tight')
+        fig.savefig(out, dpi=400, bbox_inches='tight', pad_inches=0.015)
     return fig
 
 
@@ -1741,12 +2223,12 @@ def fig_goodness(runs, out=None):
         for q in common_don:
             m = float(np.atleast_1d(phi_uvlf(r, (q[0], q[1], q[2], 1), q[3],
                                              q[4], row))[0])
-            c_in += ((m - q[5]) / q[6])**2
+            c_in += mz.barlow_chi2(m, q[5], q[6], q[8])
             n_in += 1
         if meta['has_ha']:
             for q in common_ha:
                 m = phi_half(r, q[1], q[2], q[3], q[4], row)
-                c_in += ((m - q[5]) / q[6])**2
+                c_in += mz.barlow_chi2(m, q[5], q[6], q[8])
                 n_in += 1
         for dset in (2, 3):
             if meta['lens_uv']:
@@ -1754,12 +2236,12 @@ def fig_goodness(runs, out=None):
             for q in jw[jw[:, 7] == dset]:
                 m = float(np.atleast_1d(phi_uvlf(r, (q[0], q[1], q[2], dset),
                                                  q[3], q[4], row))[0])
-                c_out += ((m - q[5]) / q[6])**2
+                c_out += mz.barlow_chi2(m, q[5], q[6], q[8])
                 n_out += 1
         if meta['has_ha'] and not meta['lens_ha']:
             for q in ha[ha[:, 7] == 2]:
                 m = phi_half(r, q[1], q[2], q[3], q[4], row)
-                c_out += ((m - q[5]) / q[6])**2
+                c_out += mz.barlow_chi2(m, q[5], q[6], q[8])
                 n_out += 1
         ax.plot(k, c_in / max(n_in, 1), 'o', ms=9, color=C_FIT, zorder=3)
         if n_out:
@@ -2046,9 +2528,9 @@ def tab_chi2(runs, tex=None, at='best'):
             for dset, ze in sorted({(int(x[7]), x[0]) for x in jw}):
                 s = (jw[:, 7] == dset) & (jw[:, 0] == ze)
                 pred = not _fitted(r, 'UVLF_JWST_ST_Z21', dset)
-                c2 = sum(((float(phi_uvlf(r, (ze, q[1], q[2], dset),
-                                          q[3], q[4], row)[0])
-                           - q[5]) / q[6])**2 for q in jw[s])
+                c2 = sum(mz.barlow_chi2(float(phi_uvlf(r, (ze, q[1], q[2], dset),
+                                                       q[3], q[4], row)[0]),
+                                        q[5], q[6], q[8]) for q in jw[s])
                 rec[_key(f'{DSET_UV[dset]} z={ze:g}')] = (float(c2), pred,
                                                           int(s.sum()))
         if all(r.has(p) for p in HA_PARS):
@@ -2056,8 +2538,8 @@ def tab_chi2(runs, tex=None, at='best'):
                                             for x in ha}):
                 s = (ha[:, 1] == z1) & (ha[:, 2] == z2) & (ha[:, 7] == dset)
                 pred = not _fitted(r, 'HaLF_JWST_Z21', dset)
-                c2 = sum((phi_half(r, z1, z2, q[3], q[4], row) - q[5])**2
-                         / q[6]**2 for q in ha[s])
+                c2 = sum(mz.barlow_chi2(phi_half(r, z1, z2, q[3], q[4], row),
+                                        q[5], q[6], q[8]) for q in ha[s])
                 rec[_key(f'{DSET_HA[dset]} z={ze:g}')] = (float(c2), pred,
                                                           int(s.sum()))
         out[r.tag] = rec
@@ -2105,7 +2587,7 @@ def tab_chi2(runs, tex=None, at='best'):
         logD_m = mz.logD_model(z, sfr, A1, qd, rd, b1, na)
         x = A1 + qd * (sfr - C.LOGSFR_PIV_DUST) + rd * (z - C.Z_PIV)
         var = (sig**2 + mz.sigma_logD_int(x, sA, na)**2
-               + mz.sigma_logD_sfr(x, qd, na, C.SIGMA_LOGSFR_DEC)**2)
+               +  mz.sigma_logD_sfr(x, qd, na, sA, C.SIGMA_LOGSFR_DEC)**2)
         c2 = float(np.sum((logD - logD_m)**2 / var))
         lab = _key('Balmer dec.' + (' +Tsujita' if tsu else ' (Sandles+24)'))
         out[r.tag][lab] = (c2, not _fitted(r, 'BalmerDec_JWST_Z21', None), len(z))

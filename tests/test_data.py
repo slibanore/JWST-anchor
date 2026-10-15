@@ -59,7 +59,7 @@ def test_uvlf_jwst_datasets():
     """GLIMPSE is dataset 3. A stale header once claimed 4 while the writing
     code emitted 3 and every consumer used 3."""
     a = np.loadtxt(_need('UVLF_JWST.txt'))
-    assert a.shape[1] == 8, 'expected z_eff z_min z_max MUV dMUV Phi sigma dataset'
+    assert a.shape[1] == 9, 'expected z_eff z_min z_max MUV dMUV Phi sigma_plus dataset sigma_minus'   
     assert len(a) == REG['uvlf_jwst_points'], len(a)
     assert set(np.unique(a[:, 7]).astype(int)) == {1, 2, 3}
     assert np.all(a[:, 1] < a[:, 2]), 'z_min >= z_max somewhere'
@@ -85,7 +85,7 @@ def test_uvlf_per_paper_files_sum_to_the_likelihood_input():
 # ---------------------------------------------------------------- HaLF
 def test_half_datasets_and_cut():
     a = np.loadtxt(_need('HaLF.txt'))
-    assert a.shape[1] == 8
+    assert a.shape[1] == 9
     assert len(a) == REG['half_points'], len(a)
     assert set(np.unique(a[:, 7]).astype(int)) == {1, 2}
     assert a[:, 3].max() <= C.LOGL_MAX + 1e-9, (
@@ -103,7 +103,6 @@ def test_decrement_rows_and_flags():
     assert a.shape[1] == 6, 'expected z logSFR D_fig2 D_fig3 D_mean flag'
     flags = a[:, 5].astype(int)
     assert set(np.unique(flags)) <= {0, 1, 2, 3, 4}
-    # NO row is dropped: the likelihood inflates the error for flag != 0 instead
     assert len(a) == 51
     assert np.all(a[:, 4] > 0), 'non-positive decrement'
     assert np.all((a[:, 0] > 3.5) & (a[:, 0] < 8.0)), 'redshift outside the sample'
@@ -192,13 +191,6 @@ def test_ew_rule_is_consistent():
     viol = int((d.ew_hb.notna() & (d.flag != 1)).sum())
     assert viol == 0, f'{viol} rows have EW(Hbeta) but flag != 1'
 
-
-if __name__ == '__main__':
-    fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
-    for fn in fns:
-        fn()
-        print('PASS', fn.__name__)
-    print(f'\n{len(fns)} data tests passed')
 
 # ------------------------------------------------- decrement, Tsujita variant
 def test_decrement_tsujita_combined():
@@ -294,3 +286,28 @@ def test_ratio_calibration_range_matches_the_sample():
     zs = d.z.to_numpy()[sel]
     assert abs(zs.min() - zlo) < 0.15 and abs(zs.max() - zhi) < 0.15, (
         f'R3R2_ZRANGE {C.R3R2_ZRANGE} vs sample [{zs.min():.3f}, {zs.max():.3f}]')
+
+def test_lf_asymmetric_errors():
+    """P2.9: every luminosity-function input carries sigma_plus (col 6) and
+    sigma_minus (last col), and the per-paper files sum exactly to the
+    likelihood inputs in BOTH errors."""
+    for comb, parts, lf_cols in (
+            ('UVLF_JWST.txt', ('uvlf_donnan24.txt', 'uvlf_bouwens22.txt', 'uvlf_atek26.txt'), 9),
+            ('HaLF.txt', ('half_covelopaz25.txt', 'half_fu25.txt'), 9)):
+        a = np.loadtxt(_need(comb))
+        assert a.shape[1] == lf_cols, f'{comb}: expected ... sigma_plus dataset sigma_minus'
+        assert np.all(a[:, 6] > 0) and np.all(a[:, 8] > 0), f'{comb}: non-positive sigma'
+        for i, f in enumerate(parts, start=1):
+            p = np.loadtxt(_need(f))
+            assert p.shape[1] == 8, f'{f}: expected ... Phi sigma_plus sigma_minus'
+            s = a[:, 7] == i
+            assert np.allclose(p[:, 6], a[s, 6]) and np.allclose(p[:, 7], a[s, 8]), \
+                f'{f}: errors differ from {comb}'
+            
+    
+if __name__ == '__main__':
+    fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
+    for fn in fns:
+        fn()
+        print('PASS', fn.__name__)
+    print(f'\n{len(fns)} data tests passed')

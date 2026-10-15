@@ -190,6 +190,8 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
                            else f'{C.DATA_DIR}/sandles_decrement_data.txt'))
         if name == 'HaLF_JWST_Z21':
             _set_attr(C.MP_LIK, name, 'data_file', repr(f'{C.DATA_DIR}/HaLF.txt'))
+            # bright-end cut: LOGL_MAX in every run but the P4.9 variant
+            _set_attr(C.MP_LIK, name, 'logL_max', flags.half_logl_max)
             _set_attr(C.MP_LIK, name, 'use_aha_prior', flags.aha_prior)
             # The dkappa Gaussian is a SWITCH, off by default. Applied
             # unconditionally it is binding against a posterior of width ~0.15,
@@ -265,8 +267,8 @@ def write_inputs(flags: C.Flags, tag: str, seed_from=None,
     converged chain.
 
     A run seeded from, or PINNED to, a chain fitted under different frozen
-    conventions is a different model: run_guard checks the conventions block of
-    the source manifest for exactly that reason.
+    conventions is a different model: the pinning source’s conventions are checked below; 
+    a seed source is not checked, because seeds only set starting values.
     """
     var = C.varying(flags)          # sampled
     fix = C.fixed(flags)            # declared, pinned at the SOURCE chain's medians
@@ -286,6 +288,18 @@ def write_inputs(flags: C.Flags, tag: str, seed_from=None,
                         extra_pars=declared_block(flags))
     if fix:
         src_tag = flags.backbone_from
+        # The pinned values ARE the source run's posterior, so the source must
+        # have been fitted under the CURRENT frozen conventions. load() does not
+        # check this; without the guard 04 would silently pin a backbone fitted
+        # at another kappa_UV or likelihood version (P2.9).
+        mf = f'{C.CHAIN_DIR}/{C.resolve_tag(src_tag)}/manifest.json'
+        assert os.path.exists(mf), f'{src_tag}: no manifest, cannot verify its conventions'
+        want = C.frozen_conventions()
+        want['DKAPPA_PRIOR'] = list(C.DKAPPA_PRIOR)
+        have = json.load(open(mf))['conventions']
+        bad = {k: (have.get(k), v) for k, v in want.items() if have.get(k) != v}
+        assert not bad, (f'{src_tag} was fitted under other frozen conventions {bad}: '
+                         're-run it before pinning to it')
         d0, c0 = load(src_tag, allow_archive=True)
         w0 = d0[:, 0] / d0[:, 0].sum()
         pinned = {}

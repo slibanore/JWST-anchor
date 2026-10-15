@@ -121,8 +121,9 @@ def test_likelihood_data_constants_match_config():
                 # strip an inline comment: the .data format allows one, and
                 # several of these constants carry the reason for their value
                 got = float(val.split('#')[0].strip())
-                assert abs(got - want[key]) <= 1e-9 * max(abs(want[key]), 1.0), (
-                    f'{name}.data: {key} = {got} but config has {want[key]}')
+                  # RELATIVE tolerance: max(|want|, 1) made it absolute (1e-9), which
+                  # accepted ANY kappaUV ~ 1e-28 (P2.9)
+                assert np.isclose(got, want[key], rtol=1e-9, atol=0.), (                    f'{name}.data: {key} = {got} but config has {want[key]}')
                 seen.setdefault(key, []).append(name)
     for key in ('salpeter_shift', 'sfe_z_piv', 'frac_err', 'sigma_logsfr'):
         assert key in seen, f'{key} not found in any .data file'
@@ -1380,13 +1381,6 @@ def test_one_scatter_evolution():
             'unbounded extrapolation this form exists to remove')
 
 
-if __name__ == '__main__':
-    fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
-    for fn in fns:
-        fn()
-        print('PASS', fn.__name__)
-    print(f'\n{len(fns)} convention tests passed')
-
 def test_one_decrement_scatter():
     """sigma_logD_int must be the TRUNCATED form in every copy, and must take the
     pre-floor dust argument.
@@ -1433,7 +1427,7 @@ def test_frozen_conventions_are_recorded():
     whole run suite and nothing on disk could have revealed it."""
     conv = C.frozen_conventions()
     must = {'Z_PIV', 'SFE_Z_PIV', 'LOGSFR_PIV_HA', 'LOGSFR_PIV_RATIO',
-            'LOGSFR_PIV_DUST', 'CASE_B_DECREMENT', 'KAPPA_UV', 'KAPPA_HA_LOG',
+            'LOGSFR_PIV_DUST', 'CASE_B_DECREMENT', 'KAPPA_UV', 'KAPPA_HA_LOG', 'LIKELIHOOD_VERSION',
             'MAG_ZP', 'ALPHA_ACCRETION', 'CHABRIER_TO_SALPETER', 'MIN_ERROR',
             'MIN_ERROR_LENSED', 'LOGL_MAX', 'DEC_FRAC_ERR', 'SIGMA_LOGSFR_DEC',
             'SIGMA_MUV_FLOOR', 'HST_ZLE8_CUT', 'SIGMA_ACC_INDEX', 'Z_RATIO_MAX'}
@@ -1474,3 +1468,94 @@ def test_pHa_leaves_the_vector_but_stays_declared():
     assert C.make_tag(on) != C.make_tag(off) and 'pHa1' in C.make_tag(on)
     # and the UVLF sector, which has no Halpha data, must normalise it away
     assert not C.Flags(sector='uvlf', fix_pHa=True).fix_pHa
+
+    # ======================= P2.9: copies introduced by the rerun =======================
+def test_one_barlow_chi2():
+    """The asymmetric-error chi^2 (Barlow 2004, dimidiated Gaussian) is written
+    out three times: src/model.py (reference, used by figures and the notebooks)
+    and the two luminosity-function likelihoods. They must agree, and the
+    reference must have the defining properties, including NO plateau far from
+    the point (the variable-width form had one; P2.9)."""
+    root = _lik_root()
+    grid = [(m, 1.0, a, b) for m in (0.2, 0.7, 1.0, 1.3, 2.5, 30.)
+            for a, b in ((0.5, 0.3), (0.2, 0.2), (0.23, 0.34), (1.24, 0.55))]
+    if os.path.isdir(root):
+        for mod in ('UVLF_JWST_ST_Z21', 'HaLF_JWST_Z21'):
+            f = _fn_from_source(os.path.join(root, mod, '__init__.py'), 'barlow_chi2')
+            for g in grid:
+                assert np.isclose(f(*g), mz.barlow_chi2(*g), rtol=1e-14), (mod, g)
+    d, sp, sm = 1.0, 0.5, 0.3
+    assert np.isclose(mz.barlow_chi2(d + sp, d, sp, sm), 1.)          # one sigma above
+    assert np.isclose(mz.barlow_chi2(d - sm, d, sp, sm), 1.)          # one sigma below
+    assert np.isclose(mz.barlow_chi2(d + 10 * sp, d, sp, sm), 100.)   # no plateau
+    assert np.isclose(mz.barlow_chi2(1.3, 1.0, 0.2, 0.2), (0.3 / 0.2)**2)   # Gaussian limit
+    m = np.array([0.5, 1.5]); assert np.allclose(mz.barlow_chi2(m, 1.0, sp, sm),
+                                                 [(0.5 / sm)**2, (0.5 / sp)**2])  # arrays
+
+
+def test_one_decrement_slope():
+    """dlogD_dlogsfr and sigma_logD_sfr exist in src/model.py and in the
+    decrement likelihood, with the SMOOTH switch P(X > 0) since P2.9. The copies
+    must agree, and the switch must reduce to the hard step far from X = 0."""
+    root = _lik_root()
+    x = np.array([-3., -0.5, -0.1, 0., 0.1, 0.5, 3.])
+    args = [(0.7, 1.177, 0.15, 0.3), (1.2, 1.0, 0.05, 0.3)]
+    if os.path.isdir(root):
+        p = os.path.join(root, 'BalmerDec_JWST_Z21', '__init__.py')
+        f = _fn_from_source(p, 'dlogD_dlogsfr', {'LAM_RATIO': mz.LAM_RATIO})
+        g = _fn_from_source(p, 'sigma_logD_sfr', {'LAM_RATIO': mz.LAM_RATIO,
+                                                  'dlogD_dlogsfr': f})
+        for q, n, sA, sS in args:
+            assert np.allclose(f(x, q, n, sA, sS), mz.dlogD_dlogsfr(x, q, n, sA, sS),
+                               atol=1e-14)
+            assert np.allclose(g(x, q, n, sA, sS), mz.sigma_logD_sfr(x, q, n, sA, sS),
+                               atol=1e-14)
+    full = 0.4 * (mz.LAM_RATIO**1.177 - 1.) * 0.7
+    s = mz.dlogD_dlogsfr(np.array([-3., 0., 3.]), 0.7, 1.177, 0.15, 0.3)
+    assert s[0] < 1e-6 * full and np.isclose(s[1], 0.5 * full) and s[2] > (1 - 1e-6) * full
+
+
+def test_halpha_switch_is_smooth_and_matches_forecast():
+    """The Halpha p_eff switch is inline in HaLF_JWST_Z21.loglkl, so it is pinned
+    by its exact expression. It must be the smooth P(X > 0) of forecast._p_eff,
+    with X dispersed by q sigma_MUV/2.5 in quadrature with sigma_A. A hard
+    1[X > 0] in the likelihood against a smooth one in the forecast and the
+    figures went unnoticed until P1.3."""
+    root = _lik_root()
+    if not os.path.isdir(root):
+        return
+    lik = open(os.path.join(root, 'HaLF_JWST_Z21', '__init__.py')).read()
+    assert 's_X = np.hypot(qd * sMUV / 2.5, sigA)' in lik
+    assert 'erf(x_dust / (s_X * np.sqrt(2.)))' in lik
+    assert 'np.where(x_dust > 0.' not in lik, 'the hard switch survives in the likelihood'
+    fc = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                           'src', 'forecast.py')).read()
+    assert "s_X = np.hypot(th['q_dust'] * sigma_MUV_of(th, z) / 2.5, th['sigma_A'])" in fc
+    assert 'frac = 0.5 * (1. + erf(x_dust / (s_X * np.sqrt(2.))))' in fc
+
+def test_half_logl_max_flag():
+    """P4.9: the bright-end cut of the Halpha LF is a FLAG, so the AGN-robustness
+    variant gets its own tag instead of colliding with the baseline's. It can only
+    LOWER the cut notebook 01 applies (LOGL_MAX), it leaves every baseline tag
+    unchanged, and it is normalised away where there is no Halpha data."""
+    import dataclasses as dc
+    assert C.Flags().half_logl_max == C.LOGL_MAX
+    for f in (C.BASELINE_UVLF, C.BASELINE_HALPHA, C.BASELINE_JOINT):
+        assert 'Lmax' not in C.make_tag(f), C.make_tag(f)
+    t = C.make_tag(dc.replace(C.BASELINE_JOINT, half_logl_max=42.5))
+    assert t == C.make_tag(C.BASELINE_JOINT) + '_Lmax42.5', t
+    assert C.Flags(sector='uvlf', half_logl_max=42.5).half_logl_max == C.LOGL_MAX
+    try:
+        C.Flags(half_logl_max=C.LOGL_MAX + 0.5)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError('a cut above LOGL_MAX was accepted')
+
+    
+if __name__ == '__main__':
+    fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
+    for fn in fns:
+        fn()
+        print('PASS', fn.__name__)
+    print(f'\n{len(fns)} convention tests passed')

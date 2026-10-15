@@ -382,13 +382,30 @@ def logD_model(z, logsfr, A1, q, r, b1, n):
             + 0.4 * A_Ha(z, logsfr, A1, q, r) * fac)
 
 
-def dlogD_dlogsfr(x, q, n):
-    """d log10 D / d log10 SFR = 0.4 (LAM_RATIO^n - 1) q, and ZERO below the dust
-    switch-on, where A = max(0, X) does not bend. `x` is the PRE-floor argument,
-    so the indicator is on its sign. The same discontinuity the p_eff indicator
-    carries in the Halpha sector."""
-    return 0.4 * (LAM_RATIO**n - 1.) * q * (np.asarray(x) > 0.)
+def barlow_chi2(model, data, sp, sm):
+    """chi^2 of one point with asymmetric errors: the dimidiated Gaussian of
+    Barlow (2004, arXiv:physics/0406120), sigma = s+ where the model lies above
+    the point and s- where it lies below. Chosen over Barlow's variable-width
+    form, whose sigma(m) = s + s'(m - d) reaches zero and changes sign at
+    m = d + s/|s'| when s- > s+ (two Covelo-Paz bins at z ~ 6.15, at ~2.3 and ~3.1
+    times the data), after which chi^2 tends to a finite plateau 1/s'^2. Here
+    sigma > 0 everywhere, chi^2 = 1 at d + s+ and d - s-, and chi^2 and its first
+    derivative are continuous at m = d. Works element-wise on arrays."""
+    sig = np.where(model > data, sp, sm)
+    return ((model - data) / sig) ** 2
 
+
+def dlogD_dlogsfr(x, q, n, sigA, sigma_logsfr):
+    """d log10 D / d log10 SFR = 0.4 (LAM_RATIO^n - 1) q P(X > 0).
+
+    A = max(0, X) bends at the switch-on: the slope is 0.4 (LAM_RATIO^n - 1) q
+    above it and zero below. A galaxy whose logSFR is uncertain by sigma_logsfr
+    straddles the bend, so the slope is weighted by P(X > 0), with X dispersed by
+    q sigma_logsfr in quadrature with sigma_A. Identical to BalmerDec_JWST_Z21
+    (P2.9). `x` is the PRE-floor argument."""
+    s_X = np.hypot(q * sigma_logsfr, sigA)
+    frac = 0.5 * (1. + erf(np.asarray(x) / (s_X * np.sqrt(2.))))
+    return 0.4 * (LAM_RATIO**n - 1.) * q * frac
 
 def sigma_logD_int(x, sigA, n):
     """Intrinsic decrement scatter in dex, from the dust scatter.
@@ -405,7 +422,7 @@ def sigma_logD_int(x, sigA, n):
     return 0.4 * (LAM_RATIO**n - 1.) * sd_A_trunc(x, sigA)
 
 
-def sigma_logD_sfr(x, q, n, sigma_logsfr):
+def sigma_logD_sfr(x, q, n, sigA, sigma_logsfr):
     """Scatter in log10 D induced by the measurement error on the galaxy's own
     logSFR, propagated through the dust law.
 
@@ -414,8 +431,7 @@ def sigma_logD_sfr(x, q, n, sigma_logsfr):
     that error has to be absorbed into an inflated flat measurement error, which
     cannot scale with the sampled q -- so it is carried here instead.
     """
-    return np.abs(dlogD_dlogsfr(x, q, n)) * sigma_logsfr
-
+    return np.abs(dlogD_dlogsfr(x, q, n, sigA, sigma_logsfr)) * sigma_logsfr
 
 # ---------------- Z-SFR relation: the retained cross-check -------------------
 def Z_of_SFR(z, logsfr, Z0, Z1, Z2):
