@@ -13,11 +13,13 @@
 # evaluate the model as a dV/dz-weighted average over
 # [z_min, z_max] (2-node GL for dz<=1.01, else 3). dlogL is the FULL bin
 # width and is non-uniform. Halpha fluxes are [NII]-free in both datasets.
-# z_eff  z_min  z_max  logL  dlogL  Phi[Mpc^-3 dex^-1]  sigma_Phi
- 4.50  4.18  4.95  40.80  1.00  2.34423e-02  1.29547e-02
- 4.50  4.18  4.95  41.55  0.50  4.89779e-03  1.35331e-03
- 4.50  4.18  4.95  42.05  0.50  2.88403e-03  7.30480e-04
- 4.50  4.18  4.95  42.55  0.50  8.51138e-04  2.74374e-04
- 6.30  6.00  6.62  41.70  0.50  3.46737e-03  2.79437e-03
- 6.30  6.00  6.62  42.20  0.50  6.02560e-04  3.05238e-04
- 6.30  6.00  6.62  42.70  0.50  4.46684e-04  2.15991e-04
+# sigma_plus / sigma_minus: upper / lower 1-sigma errors on Phi, as published or the
+# image of a symmetric dex error; the likelihood uses both (Barlow 2004).
+# z_eff  z_min  z_max  logL  dlogL  Phi[Mpc^-3 dex^-1]  sigma_plus  sigma_minus
+ 4.50  4.18  4.95  40.80  1.00  2.34423e-02  1.72957e-02  9.95266e-03
+ 4.50  4.18  4.95  41.55  0.50  4.89779e-03  1.55875e-03  1.18244e-03
+ 4.50  4.18  4.95  42.05  0.50  2.88403e-03  8.31321e-04  6.45310e-04
+ 4.50  4.18  4.95  42.55  0.50  8.51138e-04  3.23760e-04  2.34543e-04
+ 6.30  6.00  6.62  41.70  0.50  3.46737e-03  4.29510e-03  1.91855e-03
+ 6.30  6.00  6.62  42.20  0.50  6.02560e-04  3.97440e-04  2.39482e-04
+ 6.30  6.00  6.62  42.70  0.50  4.46684e-04  2.77752e-04  1.71261e-04

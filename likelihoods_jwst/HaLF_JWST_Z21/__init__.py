@@ -76,6 +76,17 @@ def gl_nodes(z1, z2, h, Om):
     wv = glw * np.array([volume_quantities(z, h, Om)[1] for z in zk])
     return zk, wv / wv.sum()
 
+def barlow_chi2(model, data, sp, sm):
+    """chi^2 of one point with asymmetric errors: the dimidiated Gaussian of
+    Barlow (2004, arXiv:physics/0406120), sigma = s+ where the model lies above
+    the point and s- where it lies below. Chosen over Barlow's variable-width
+    form, whose sigma(m) = s + s'(m - d) reaches zero and changes sign at
+    m = d + s/|s'| when s- > s+ (two Covelo-Paz bins at z ~ 6.15, at ~2.3 and ~3.1
+    times the data), after which chi^2 tends to a finite plateau 1/s'^2. Here
+    sigma > 0 everywhere, chi^2 = 1 at d + s+ and d - s-, and chi^2 and its first
+    derivative are continuous at m = d. Works element-wise on arrays."""
+    sig = np.where(model > data, sp, sm)
+    return ((model - data) / sig) ** 2
 
 class HaLF_JWST_Z21(Likelihood):
 
@@ -96,6 +107,14 @@ class HaLF_JWST_Z21(Likelihood):
         assert _keep.sum() > 0, "dataset_ids selects no HaLF rows"
         self.raw0 = self.raw0[_keep]
 
+        # Bright-end cut, from Flags.half_logl_max (written by launch.install).
+        # It equals LOGL_MAX, the cut notebook 01 already applied to the file, in
+        # every run but the AGN-robustness variant (P4.9), where it drops the
+        # brightest bins. Inclusive, on the published bin centre, as notebook 01.
+        _keep = self.raw0[:, 3] <= self.logL_max + 1e-9
+        assert _keep.sum() > 0, 'logL_max removes every HaLF row'
+        self.raw0 = self.raw0[_keep]
+
         # Minimum fractional error on Phi, per dataset, applied ONCE here rather
         # than in _build (which runs every likelihood call). The HaLF carried NO
         # floor until 2026-08; without one, MAGNIF's faintest bins -- the only
@@ -106,7 +125,9 @@ class HaLF_JWST_Z21(Likelihood):
         # their published errors, hence the larger minError_lensed.
         _floor = np.where(np.isin(self.raw0[:, 7].astype(int), self.lensed_ids),
                           self.minError_lensed, self.minError)
-        self.raw0[:, 6] = np.maximum(_floor * self.raw0[:, 5], self.raw0[:, 6])
+        # cols 6, 8 = sigma_plus, sigma_minus (P2.9): each side floored
+        for k in (6, 8):
+            self.raw0[:, k] = np.maximum(_floor * self.raw0[:, 5], self.raw0[:, k])
 
         self.zbins = sorted({(r[1], r[2]) for r in self.raw0})
         self.Mhalos = np.geomspace(1e7, 1e14, 1000)
@@ -242,7 +263,7 @@ class HaLF_JWST_Z21(Likelihood):
             h0, Om0 = self.h_ref, self.Omega_m_ref
             Vr = ((rc(z2, h0, Om0)**3 - rc(z1, h0, Om0)**3)
                   / (rc(z2, h, Om)**3 - rc(z1, h, Om)**3))
-            raw[i, 5:7] *= Vr
+            raw[i, [5, 6, 8]] *= Vr
             raw[i, 3] += 2. * np.log10(rc(z, h, Om) / rc(z, h0, Om0))
         return dict(nodes=nodes, node_tab=node_tab, raw=raw)
 
@@ -292,7 +313,15 @@ class HaLF_JWST_Z21(Likelihood):
             # every earlier run fitted A_Ha ~ 0 and the bend vanished.
             x_dust = (A1 + qd * (logsfr - self.logsfr_piv_dust)
                       + rd * (z - self.z_piv))
-            p_eff = pHa - 0.4 * np.where(x_dust > 0., qd, 0.)
+
+            # SMOOTH switch (P2.9, decision P1.3), identical to forecast._p_eff:
+            # the bend 0.4 q is weighted by P(X > 0), the fraction of galaxies at
+            # this halo mass above the dust switch-on. X scatters by the SFR
+            # scatter through q, in quadrature with sigma_A. Reduces to the hard
+            # step as the scatter goes to zero, and removes the discontinuity in
+            # sigma (hence in the mean luminosity) at the switch-on.
+            s_X = np.hypot(qd * sMUV / 2.5, sigA)
+            p_eff = pHa - 0.4 * qd * 0.5 * (1. + erf(x_dust / (s_X * np.sqrt(2.))))
             sHa_of[z] = np.sqrt((f_Ha * p_eff * sMUV / 2.5)**2
                                 + (0.4 * sd_A_trunc(x_dust, sigA))**2)
 
@@ -309,7 +338,7 @@ class HaLF_JWST_Z21(Likelihood):
                 g = 0.5 * (erf((mu - (Lc - w / 2)) / (sHa * np.sqrt(2)))
                            - erf((mu - (Lc + w / 2)) / (sHa * np.sqrt(2))))
                 m += wz * simpson(H * g / w, x=self.Mhalos)
-            chi2 += (m - r[5])**2 / r[6]**2
+            chi2 += barlow_chi2(m, r[5], r[6], r[8])
 
         # Optional external anchor on the mean Halpha attenuation. The HaLF
         # constrains only the PRODUCT (L_Ha/SFR)_int x 10^(-0.4 A_Ha), so

@@ -32,6 +32,17 @@ except ImportError:
     from scipy.integrate import simpson as simps
 from scipy.special import erf
 
+def barlow_chi2(model, data, sp, sm):
+    """chi^2 of one point with asymmetric errors: the dimidiated Gaussian of
+    Barlow (2004, arXiv:physics/0406120), sigma = s+ where the model lies above
+    the point and s- where it lies below. Chosen over Barlow's variable-width
+    form, whose sigma(m) = s + s'(m - d) reaches zero and changes sign at
+    m = d + s/|s'| when s- > s+ (two Covelo-Paz bins at z ~ 6.15, at ~2.3 and ~3.1
+    times the data), after which chi^2 tends to a finite plateau 1/s'^2. Here
+    sigma > 0 everywhere, chi^2 = 1 at d + s+ and d - s-, and chi^2 and its first
+    derivative are continuous at m = d. Works element-wise on arrays."""
+    sig = np.where(model > data, sp, sm)
+    return ((model - data) / sig) ** 2
 
 class UVLF_JWST_ST_Z21(Likelihood):
 
@@ -41,7 +52,7 @@ class UVLF_JWST_ST_Z21(Likelihood):
 
         self.points, self.weights = np.polynomial.legendre.leggauss(25)
 
-        # 8 columns: z_eff z1 z2 MUV width Phi err dset(1=Donnan,2=B22,3=GLIMPSE)
+        # 9 columns: z_eff z1 z2 MUV width Phi sigma_plus dset sigma_minus (P2.9)
         self.UVLF_JWST = np.loadtxt(data.path["data"] + "/UVLF/UVLF_JWST.txt")
 
         # Dataset selection. Filtering HERE -- before the error floor, the
@@ -58,8 +69,9 @@ class UVLF_JWST_ST_Z21(Likelihood):
         # measured spread, rounded up.
         _floor = np.where(np.isin(self.UVLF_JWST[:, 7].astype(int), self.lensed_ids),
                           self.minError_lensed, self.minError)
-        self.UVLF_JWST[:, 6] = np.maximum(_floor * self.UVLF_JWST[:, 5],
-                                          self.UVLF_JWST[:, 6])
+        for k in (6, 8):                 # sigma_plus, sigma_minus: each side floored
+            self.UVLF_JWST[:, k] = np.maximum(_floor * self.UVLF_JWST[:, 5],
+                                              self.UVLF_JWST[:, k])
 
         betadata = np.loadtxt(
             data.path["data"] + "/UVLF/Beta_parameters.txt", unpack=True
@@ -81,6 +93,7 @@ class UVLF_JWST_ST_Z21(Likelihood):
         self.UVLF_JWST[:, 4] = np.array(bin_corr)
         self.UVLF_JWST[:, 5] *= np.array(LF_corr)
         self.UVLF_JWST[:, 6] *= np.array(LF_corr)
+        self.UVLF_JWST[:, 8] *= np.array(LF_corr)
 
         # Gauss-Legendre nodes per row: see the header for which datasets are
         # volume-averaged and why.
@@ -262,7 +275,7 @@ class UVLF_JWST_ST_Z21(Likelihood):
                 self.rcomoving(z2, Omega_m, hubble) ** 3
                 - self.rcomoving(z1, Omega_m, hubble) ** 3
             )
-            dat[i, 5:7] *= Vratio
+            dat[i, [5, 6, 8]] *= Vratio
             dat[i, 3] -= 5.0 * np.log10(
                 self.rcomoving(z_eff, Omega_m, hubble)
                 / self.rcomoving(z_eff, self.Omega_m_fid, self.h_fid))
@@ -278,7 +291,8 @@ class UVLF_JWST_ST_Z21(Likelihood):
         sig_of = {z: self.sigma_MUV_of_z(data, z) for z in self.z_nodes}
         chisq = 0.0
         for i in range(len(dat)):
-            MUV, width, Phi_data, Phi_err = dat[i, 3], dat[i, 4], dat[i, 5], dat[i, 6]
+            MUV, width, Phi_data = dat[i, 3], dat[i, 4], dat[i, 5]
+            sp, sm = dat[i, 6], dat[i, 8]
             nodes, glw = self.row_nodes[i], self.row_glw[i]
             if len(nodes) == 1:
                 z = np.round(nodes[0], 10)
@@ -294,6 +308,6 @@ class UVLF_JWST_ST_Z21(Likelihood):
                     for z in nodes])
                 w_vol = glw * np.array([self.dVdz(z, Omega_m, hubble) for z in nodes])
                 model = np.dot(w_vol, phis) / np.sum(w_vol)
-            chisq += ((model - Phi_data) / Phi_err) ** 2
+            chisq += barlow_chi2(model, Phi_data, sp, sm)
 
         return -0.5 * chisq

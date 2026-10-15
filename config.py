@@ -31,7 +31,7 @@ import math
 import json
 import os
 import subprocess
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, fields
 
 # ============================================================================
 # 1. Paths
@@ -115,8 +115,20 @@ SFE_Z_PIV = 8.0           # epsilon_*(z) and Mc(z); == zeus21 AstroParams._zpivo
 # a0/b0/Z0 about the second, A1_dust about the third.
 
 CASE_B_DECREMENT = 2.86   # intrinsic Ha/Hb, Case B, Te = 1e4 K -- FIXED
-KAPPA_UV = 1.15e-28       # Madau & Dickinson, Salpeter
-KAPPA_HA_LOG = 41.10      # Kennicutt 1998, Salpeter
+KAPPA_UV = 1.31e-28       # Murphy+11 / Kennicutt & Evans 2012 far-UV (Starburst99,
+                          # Kroupa, Z_sun, constant SF over 100 Myr): 10^-43.35 x nu(1528 A),
+                          # to Salpeter with Madau & Dickinson's 0.67 (decision P2.8)
+KAPPA_HA_LOG = 41.10      # same model: 41.27 (Kroupa) - log10(1/0.67) = 41.10, = Kennicutt 1998
+
+# Version of the likelihood semantics. Recorded in every manifest, so run_guard
+# refuses chains sampled with other module code. 2 (P2.9): smooth dust switch
+# P(X > 0) in the Halpha and decrement scatter; Barlow's split (dimidiated)
+# Gaussian for the asymmetric luminosity-function errors.
+LIKELIHOOD_VERSION = 2
+
+# erg of Halpha emitted per ionizing photon absorbed by the gas: Case B,
+# T = 1e4 K. Its inverse, 7.28e11, is the coefficient of Austin+26 Eq. (1).
+ERG_PER_HA = 1.37e-12
 MAG_ZP = 51.63
 ALPHA_ACCRETION = 0.79    # exponential accretion, dMh/dz = -0.79 Mh
 
@@ -140,7 +152,7 @@ Z_RATIO_MAX = 8.9         # named because three modules clip on it
 # -- propagating our Z(SFR) fit, 7.4 < 12+log(O/H) < 8.3 maps to
 # logSFR = -1.03 to +2.13 at z = 5 -- which is a useful consistency check, not
 # the definition. tests/test_data.py recomputes this span from the table.
-R3R2_SFRRANGE = (-0.94, 2.52)
+R3R2_SFRRANGE = (-0.88, 2.58)   # bounds the fitted Nakajima sample [-0.879, 2.571] (kappa_UV = 1.31e-28)
 
 # Error floors on Phi, applied inside the likelihood modules.
 #   MIN_ERROR        blank field: the GALLUMI/Bouwens+21 convention.
@@ -301,6 +313,7 @@ def frozen_conventions() -> dict:
                 LOGSFR_PIV_DUST=LOGSFR_PIV_DUST,
                 CASE_B_DECREMENT=CASE_B_DECREMENT,
                 KAPPA_UV=KAPPA_UV, KAPPA_HA_LOG=KAPPA_HA_LOG,
+                LIKELIHOOD_VERSION=LIKELIHOOD_VERSION,
                 MAG_ZP=MAG_ZP, ALPHA_ACCRETION=ALPHA_ACCRETION,
                 CHABRIER_TO_SALPETER=CHABRIER_TO_SALPETER,
                 MIN_ERROR=MIN_ERROR, MIN_ERROR_LENSED=MIN_ERROR_LENSED,
@@ -402,11 +415,21 @@ class Flags:
     #   at Kennicutt's linear calibration asks what the Halpha LF costs without
     #   a superlinear intrinsic relation. Declared but held at sigma = 0, since
     #   the likelihood reads it either way.
+    half_logl_max: float = LOGL_MAX   # Halpha LF: drop bins with log L above this
+    #   LOGL_MAX is the cut notebook 01 applies when it writes HaLF.txt. A LOWER
+    #   value drops more bright bins at load time in HaLF_JWST_Z21: the AGN-
+    #   robustness variant of P4.9 uses 42.5, asking whether p_Ha > 1 rests on the
+    #   brightest bins. It cannot RAISE the cut: rows above LOGL_MAX are not in the
+    #   file. A flag, not a change of LOGL_MAX, so the variant gets its own tag
+    #   (token 'Lmax<value>') instead of colliding with the baseline's.
     fix_backbone: bool = True  # halpha sector: hold SFR(Mh,z) at the UVLF posterior
     backbone_from: str = 'uvlf'  # tag supplying those fixed values
 
     def __post_init__(self):
         assert self.sector in ('uvlf', 'halpha', 'joint'), self.sector
+        assert self.half_logl_max <= LOGL_MAX, (
+            f'half_logl_max = {self.half_logl_max} > LOGL_MAX = {LOGL_MAX}: the rows '
+            'above LOGL_MAX are not in HaLF.txt, so the cut cannot be raised here')
         # Normalise flags that cannot affect this sector, so two configurations
         # differing only in an irrelevant flag produce one run and one tag.
         # run_guard compares the whole Flags object against the manifest, so
@@ -416,7 +439,8 @@ class Flags:
             force.update(aha_prior=False, dkappa_prior=False,
                          lens_half=True, rdust=True, b1=True, decrement=True,
                          dec_tsujita=False, fix_pHa=False, fix_natt=False,
-                         fix_backbone=True, backbone_from='uvlf')
+                         fix_backbone=True, backbone_from='uvlf',
+                         half_logl_max=LOGL_MAX)
         if not self.decrement:
             force['dec_tsujita'] = False
         if self.jwst_uvlf:
@@ -523,6 +547,7 @@ def make_tag(f: Flags) -> str:
         parts += ['tsu'] if f.dec_tsujita else []
         parts += ['pHa1'] if f.fix_pHa else []
         parts += ['nattfix'] if f.fix_natt else []
+        parts += [f'Lmax{f.half_logl_max:g}'] if f.half_logl_max != LOGL_MAX else []
         if f.sector == 'halpha' and not f.decrement:
             parts += ['nodec']
         if f.sector == 'halpha' and not f.fix_backbone:
@@ -964,9 +989,18 @@ def run_guard(tag: str, f: Flags, force: bool = False,
         mf = f'{run_dir}/manifest.json'
         if os.path.exists(mf):
             m = json.load(open(mf))
-            assert m['flags'] == asdict(f), (
+            # A flag ADDED after a run was launched is absent from its manifest.
+            # That run used the flag's DEFAULT, so it matches a request only at the
+            # default (half_logl_max, added in P4.9 after the 03 and 04 reruns).
+            req = asdict(f)
+            dflt = {fl.name: fl.default for fl in fields(Flags)}
+            newer = {k: v for k, v in req.items() if k not in m['flags']}
+            assert all(v == dflt[k] for k, v in newer.items()), (
+                f'{tag}: the manifest predates the flags {sorted(newer)}, so the run '
+                f'used their defaults, but this notebook requests {newer}')
+            assert m['flags'] == {k: v for k, v in req.items() if k in m['flags']}, (
                 f'{tag}: existing chains were run with flags {m["flags"]}, '
-                f'but this notebook requests {asdict(f)}')
+                f'but this notebook requests {req}')
             if 'priors' in m:
                 now = {k: list(v) for k, v in varying(f).items()}
                 diff = {k: (m['priors'][k], now[k]) for k in now

@@ -7,11 +7,13 @@
 # NOT applied here (the likelihood does it): Overzier(2011) undusting via
 # beta(z,MUV); Alcock-Paczynski from the papers (H0,Om)=(70,0.3) to the
 # sampled cosmology; the 20 per cent minimum fractional error floor.
-# z_eff  z_min  z_max  MUV  dMUV  Phi[Mpc^-3 mag^-1]  sigma_Phi
- 7.00  6.00  9.00  -18.45  1.00  2.12467e-03  1.14210e-03
- 7.00  6.00  9.00  -17.45  1.00  1.08966e-02  6.98937e-03
- 7.00  6.00  9.00  -16.45  1.00  3.36737e-02  1.52730e-02
- 7.00  6.00  9.00  -15.45  1.00  5.46124e-02  4.97467e-02
- 7.00  6.00  9.00  -14.45  1.00  2.17416e-01  1.50186e-01
- 7.00  6.00  9.00  -13.45  1.00  4.98071e-01  3.35736e-01
- 7.00  6.00  9.00  -12.45  1.00  1.19479e+00  1.76264e+00
+# sigma_plus / sigma_minus: upper / lower 1-sigma errors on Phi, as published or the
+# image of a symmetric dex error; the likelihood uses both (Barlow 2004).
+# z_eff  z_min  z_max  MUV  dMUV  Phi[Mpc^-3 mag^-1]  sigma_plus  sigma_minus
+ 7.00  6.00  9.00  -18.45  1.00  2.12467e-03  1.51233e-03  8.83477e-04
+ 7.00  6.00  9.00  -17.45  1.00  1.08966e-02  9.79809e-03  5.15910e-03
+ 7.00  6.00  9.00  -16.45  1.00  3.36737e-02  1.93254e-02  1.22786e-02
+ 7.00  6.00  9.00  -15.45  1.00  5.46124e-02  8.11852e-02  3.26495e-02
+ 7.00  6.00  9.00  -14.45  1.00  2.17416e-01  2.16386e-01  1.08450e-01
+ 7.00  6.00  9.00  -13.45  1.00  4.98071e-01  4.79249e-01  2.44240e-01
+ 7.00  6.00  9.00  -12.45  1.00  1.19479e+00  4.02910e+00  9.21522e-01

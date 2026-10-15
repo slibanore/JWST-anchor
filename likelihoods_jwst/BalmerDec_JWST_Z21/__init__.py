@@ -70,11 +70,18 @@ def logD_model(z, logsfr, A1, q, r, b1, n, case_b=2.86,
             + 0.4 * A_Ha(z, logsfr, A1, q, r, logsfr_piv, z_piv) * fac)
 
 
-def dlogD_dlogsfr(x, q, n):
-    """d log10 D / d log10 SFR = 0.4 (LAM_RATIO^n - 1) q, and ZERO below the dust
-    switch-on where A = max(0, X) does not bend. `x` is the PRE-floor argument."""
-    return 0.4 * (LAM_RATIO**n - 1.) * q * (np.asarray(x) > 0.)
+def dlogD_dlogsfr(x, q, n, sigA, sigma_logsfr):
+    """d log10 D / d log10 SFR = 0.4 (LAM_RATIO^n - 1) q P(X > 0).
 
+    A = max(0, X) bends at the switch-on, so the slope is 0.4 (LAM_RATIO^n - 1) q
+    above it and zero below. A galaxy whose SFR is uncertain by sigma_logsfr
+    straddles the bend, so the slope is weighted by P(X > 0), with X dispersed
+    by q sigma_logsfr in quadrature with sigma_A (P2.9; same form as the Halpha
+    switch). Reduces to the hard step as both go to zero.
+    `x` is the PRE-floor argument."""
+    s_X = np.hypot(q * sigma_logsfr, sigA)
+    frac = 0.5 * (1. + erf(np.asarray(x) / (s_X * np.sqrt(2.))))
+    return 0.4 * (LAM_RATIO**n - 1.) * q * frac
 
 def sigma_logD_int(x, sigA, n):
     """Intrinsic decrement scatter (dex) from the dust scatter. d logD/dA is
@@ -83,11 +90,10 @@ def sigma_logD_int(x, sigA, n):
     return 0.4 * (LAM_RATIO**n - 1.) * sd_A_trunc(x, sigA)
 
 
-def sigma_logD_sfr(x, q, n, sigma_logsfr):
+def sigma_logD_sfr(x, q, n, sigA, sigma_logsfr):
     """Scatter in log10 D induced by the measurement error on the galaxy's own
     logSFR, propagated through the dust law."""
-    return np.abs(dlogD_dlogsfr(x, q, n)) * sigma_logsfr
-
+    return np.abs(dlogD_dlogsfr(x, q, n, sigA, sigma_logsfr)) * sigma_logsfr
 
 class BalmerDec_JWST_Z21(Likelihood):
 
@@ -136,7 +142,7 @@ class BalmerDec_JWST_Z21(Likelihood):
                   + rd * (self.z - self.z_piv))
         var = (self.sig_logD**2
                + sigma_logD_int(x_dust, sigA, natt)**2
-               + sigma_logD_sfr(x_dust, qd, natt, self.sigma_logsfr)**2)
+               + sigma_logD_sfr(x_dust, qd, natt, sigA, self.sigma_logsfr)**2)
         r = self.logD_obs - logD_m
         return (-0.5 * np.sum(r**2 / var + np.log(2 * np.pi * var))
                 - 0.5 * ((natt - self.natt_prior_mean) / self.natt_prior_sigma)**2)

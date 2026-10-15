@@ -2,7 +2,7 @@
 # Every use_* switch and every constant config owns is REWRITTEN AT LAUNCH by
 # src/launch.install(); the committed values are the config defaults.
 HaLF_JWST_Z21.rho_crit = 276932671674.0864
-HaLF_JWST_Z21.kappaUV = 1.15e-28
+HaLF_JWST_Z21.kappaUV = 1.31e-28
 HaLF_JWST_Z21.MpcToKm = 3.086e19
 HaLF_JWST_Z21.yrTos = 3.154e7
 HaLF_JWST_Z21.alpha_accretion = 0.79
@@ -48,6 +48,8 @@ HaLF_JWST_Z21.sigma_break = 0.0
 HaLF_JWST_Z21.sfe_z_piv = 8.
 HaLF_JWST_Z21.z_piv_sigma = 5.0
 HaLF_JWST_Z21.sigma_MUV_floor = 0.05
+
+HaLF_JWST_Z21.logL_max = 43.0
 
 # MAGNIF (id 2) is LENSED and Fu+25 do not propagate the magnification
 # systematic into their published errors, hence the larger floor.

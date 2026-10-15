@@ -4,7 +4,7 @@
 # src/launch.install(); the committed values are the config defaults.
 UVLF_HST_ST_Z21.c = 299792.458
 UVLF_HST_ST_Z21.rho_crit = 276932671674.0864
-UVLF_HST_ST_Z21.kappaUV = 1.15e-28
+UVLF_HST_ST_Z21.kappaUV = 1.31e-28
 UVLF_HST_ST_Z21.MpcToKm = 3.086e19
 UVLF_HST_ST_Z21.yrTos = 3.154e7
 UVLF_HST_ST_Z21.alpha_accretion = 0.79
