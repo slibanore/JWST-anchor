@@ -396,8 +396,7 @@ class Flags:
     #   it q goes 0.70 -> 1.23 with a 2.5x larger error (P4.5), so the paper
     #   states that the dust slope rests on these 17 rows.
     tsu_nonpara: bool = False  # decrement: Tsujita rows with their NON-PARAMETRIC SFRs
-    #   The baseline uses their parametric (delayed-tau) SFR_100, which their own
-    #   resolved test favours (-0.04 vs -0.12 dex from the pixel sum, Fig. 4b).
+    #   The baseline uses their parametric (delayed-tau) SFR_100. Their resolved test (Fig. 4b) compares SFR_10, not SFR_100, and finds no offset for either SFH (+0.09 / -0.11 dex); the choice moves no parameter by more than 0.2 sigma (P4.5).
     #   True swaps in the continuity-prior column, to measure the SFH systematic
     #   on q and sigma_A (P4.5). Tag token 'tsuNP' in place of 'tsu'.
     fix_natt: bool = False     # hold n_att at NATT_FIXED instead of sampling it
