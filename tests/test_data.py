@@ -305,6 +305,24 @@ def test_lf_asymmetric_errors():
                 f'{f}: errors differ from {comb}'
             
     
+def test_decrement_tsujita_nonpara():
+    """The SFH-variant input equals the baseline combined input except for the
+    Tsujita logSFR, which must be their non-parametric column (provenance file,
+    flag-5 rows, column 8)."""
+    a = np.loadtxt(_need('decrement_sandles_tsujita.txt'))
+    b = np.loadtxt(_need('decrement_sandles_tsujita_nonpara.txt'))
+    prov = np.loadtxt(_need('decrement_tsujita25.txt'))
+    n_s = len(np.loadtxt(_need('sandles_decrement_data.txt')))
+    assert a.shape == b.shape
+    assert np.array_equal(a[:n_s], b[:n_s]), 'the Sandles block differs'
+    cols = [c for c in range(a.shape[1]) if c != 1]
+    assert np.array_equal(a[n_s:, cols], b[n_s:, cols]), 'a Tsujita column other than logSFR differs'
+    # the provenance file stores 3 decimals, the likelihood input 5: compare at
+    # the provenance precision. The two SFH columns differ by >= 0.007 dex for
+    # every row, so this still tells them apart.
+    assert np.allclose(b[n_s:, 1], prov[prov[:, 5] == 5, 8], atol=1e-3), \
+        'the Tsujita logSFR is not the non-parametric column'
+            
 if __name__ == '__main__':
     fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     for fn in fns:

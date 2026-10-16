@@ -184,10 +184,10 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
             # published sigmas span a factor 14, handing a fifth of the sample's
             # leverage on q to the one object that measures nothing.
             _set_attr(C.MP_LIK, name, 'use_row_sigma', flags.dec_tsujita)
-            _set_attr(C.MP_LIK, name, 'data_file',
-                      repr(f'{C.DATA_DIR}/decrement_sandles_tsujita.txt'
-                           if flags.dec_tsujita
-                           else f'{C.DATA_DIR}/sandles_decrement_data.txt'))
+            _dec = ('sandles_decrement_data.txt' if not flags.dec_tsujita else
+                    'decrement_sandles_tsujita_nonpara.txt' if flags.tsu_nonpara else
+                    'decrement_sandles_tsujita.txt')
+            _set_attr(C.MP_LIK, name, 'data_file', repr(f'{C.DATA_DIR}/{_dec}'))
         if name == 'HaLF_JWST_Z21':
             _set_attr(C.MP_LIK, name, 'data_file', repr(f'{C.DATA_DIR}/HaLF.txt'))
             # bright-end cut: LOGL_MAX in every run but the P4.9 variant

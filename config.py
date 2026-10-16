@@ -390,10 +390,16 @@ class Flags:
     #   dust switch-on, so A1_dust and q_dust rest on a handful of galaxies.
     #   Tsujita+25 (arXiv:2510.18248, Table 2) adds 17 usable rows in COSMOS,
     #   disjoint from JADES in sky and parent sample.
-    #   OFF BY DEFAULT, and the reason is selection, not quality:
-    #   ALPINE-CRISTAL is [CII]-selected, i.e. selected on the dust being
-    #   measured, and the likelihood has no selection function. A dataset that
-    #   would dominate q while being selected on q is a validation set first.
+    #   ON in the baseline. The sample is ALPINE/CRISTAL main-sequence galaxies,
+    #   biased to the massive end by the need for high-S/N spectra (Tsujita+25
+    #   Sec. 2.1; not [CII]-selected, P2.6). It DOMINATES q and sigma_A: without
+    #   it q goes 0.70 -> 1.23 with a 2.5x larger error (P4.5), so the paper
+    #   states that the dust slope rests on these 17 rows.
+    tsu_nonpara: bool = False  # decrement: Tsujita rows with their NON-PARAMETRIC SFRs
+    #   The baseline uses their parametric (delayed-tau) SFR_100, which their own
+    #   resolved test favours (-0.04 vs -0.12 dex from the pixel sum, Fig. 4b).
+    #   True swaps in the continuity-prior column, to measure the SFH systematic
+    #   on q and sigma_A (P4.5). Tag token 'tsuNP' in place of 'tsu'.
     fix_natt: bool = False     # hold n_att at NATT_FIXED instead of sampling it
     #   The attenuation-curve index is NOT identifiable from a single Balmer
     #   ratio: it enters the decrement only through 0.4 (LAM^n - 1) A_Ha. Left
@@ -443,6 +449,8 @@ class Flags:
                          half_logl_max=LOGL_MAX)
         if not self.decrement:
             force['dec_tsujita'] = False
+        if not (self.decrement and self.dec_tsujita) or self.sector == 'uvlf':
+            force['tsu_nonpara'] = False   # no Tsujita rows, nothing to swap
         if self.jwst_uvlf:
             force['hst_zle8'] = False   # the zle8 module is used regardless
 
@@ -544,7 +552,7 @@ def make_tag(f: Flags) -> str:
         parts += [] if f.lens_half else ['nolensHa']
         parts += [] if f.rdust else ['nordust']
         parts += [] if f.b1 else ['nob1']
-        parts += ['tsu'] if f.dec_tsujita else []
+        parts += [('tsuNP' if f.tsu_nonpara else 'tsu')] if f.dec_tsujita else []
         parts += ['pHa1'] if f.fix_pHa else []
         parts += ['nattfix'] if f.fix_natt else []
         parts += [f'Lmax{f.half_logl_max:g}'] if f.half_logl_max != LOGL_MAX else []

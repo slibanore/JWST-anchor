@@ -555,17 +555,21 @@ def AUV(z, MUV, dustz=False):
 # ==========================================================================
 # 3. Data, prepared exactly as the likelihoods prepare it
 # ==========================================================================
-def dec_data(dec_tsujita):
+def dec_data(dec_tsujita, tsu_nonpara=False):
     """The decrement rows the likelihood sees, prepared as its __init__ does.
 
     Which FILE depends on the flag, so this takes it rather than defaulting --
     the same lesson as uvlf_data. The per-row sigma in column 6 is used only
     when the Tsujita rows are in, matching launch.install's use_row_sigma.
 
+    tsu_nonpara selects the SFH-variant input (Tsujita rows with their
+    non-parametric SFRs), as launch.install does for Flags.tsu_nonpara.
+
     Returns (z, logsfr_salpeter, logD_obs, sig_logD).
     """
-    f = ('decrement_sandles_tsujita.txt' if dec_tsujita
-         else 'sandles_decrement_data.txt')
+    f = ('sandles_decrement_data.txt' if not dec_tsujita else
+         'decrement_sandles_tsujita_nonpara.txt' if tsu_nonpara else
+         'decrement_sandles_tsujita.txt')
     d = np.loadtxt(f'{C.DATA_DIR}/{f}')
     sig = np.full(len(d), C.DEC_FRAC_ERR / np.log(10.))
     if dec_tsujita:
@@ -2577,7 +2581,9 @@ def tab_chi2(runs, tex=None, at='best'):
             if row is not None else (lambda n: r.med(n) if n in r.cols
                                      else float(r.pinned[n]))
         tsu = bool(r.flags['dec_tsujita'])
-        z, sfr, logD, sig = dec_data(tsu)
+        # manifests written before P4.5 have no tsu_nonpara: their runs used the
+        # parametric file, i.e. the flag's default
+        z, sfr, logD, sig = dec_data(tsu, bool(r.flags.get('tsu_nonpara', False)))
         A1, qd, sA, na = g('A1_dust'), g('q_dust'), g('sigma_A'), g('n_att')
         rd = g('r_dust') if r.has('r_dust') else 0.
         b1 = g('beta1') if r.has('beta1') else 0.

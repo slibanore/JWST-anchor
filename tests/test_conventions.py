@@ -1552,7 +1552,19 @@ def test_half_logl_max_flag():
     else:
         raise AssertionError('a cut above LOGL_MAX was accepted')
 
-    
+def test_tsu_nonpara_flag():
+    """P4.5: the Tsujita SFH variant is a FLAG with its own tag token ('tsuNP'),
+    leaves every baseline tag unchanged, and is normalised away wherever there
+    are no Tsujita rows to swap."""
+    import dataclasses as dc
+    for f in (C.BASELINE_UVLF, C.BASELINE_HALPHA, C.BASELINE_JOINT):
+        assert 'tsuNP' not in C.make_tag(f), C.make_tag(f)
+    t = C.make_tag(dc.replace(C.BASELINE_HALPHA, tsu_nonpara=True))
+    assert t == C.make_tag(C.BASELINE_HALPHA).replace('_tsu_', '_tsuNP_'), t
+    assert not dc.replace(C.BASELINE_HALPHA, dec_tsujita=False, tsu_nonpara=True).tsu_nonpara
+    assert not C.Flags(sector='uvlf', tsu_nonpara=True).tsu_nonpara
+
+
 if __name__ == '__main__':
     fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     for fn in fns:
