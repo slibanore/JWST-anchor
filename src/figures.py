@@ -102,6 +102,27 @@ LINESTYLES = ['-', '--', '-.', (0, (3, 1, 1, 1)), ':', (0, (5, 1))]
 # them apart at a glance, so the sector fixes the hue and the lensing choice
 # fixes the dash. That way the same run is the same colour in every panel of
 # the paper, and a caption need not be consulted.
+# ---- print style of the paper figures --------------------------------------
+# ONE place for every size that reaches the page. The notebook that draws the
+# paper (07) sets it once, F.PAPER.update(...), and every figure function reads
+# it whenever its own `width`/`fs` is left at None. Widths are the PRINTED
+# widths (revtex: one column 3.4 in, the page 7.0 in), so a font set here is the
+# font on paper.
+PAPER = dict(col_w=3.4, page_w=7.0, fs=7.0, tick_len=2.2, tick_minor=1.2,
+             tick_w=0.5, spine_w=0.6, lw=1.1, err_w=0.6, dpi=400)
+
+
+def _ticks(ax, fs, minor=True):
+    """The one tick style: inward, on all four sides, sizes from PAPER."""
+    ax.tick_params(direction='in', top=True, right=True, which='both',
+                   labelsize=fs - 0.5, length=PAPER['tick_len'],
+                   width=PAPER['tick_w'], pad=1.5)
+    if minor:
+        ax.tick_params(which='minor', length=PAPER['tick_minor'])
+    for sp in ax.spines.values():
+        sp.set_linewidth(PAPER['spine_w'])
+
+
 SECTOR_COLOR = {'uvlf':   '#004993',      # blue   -- UV LF only
                 'halpha': '#e60615',      # red    -- Halpha sector only
                 'joint':  '#111111',      # near-black -- the joint fit
@@ -736,7 +757,7 @@ LATEX = {'alphastar': r'$\alpha_*$', 'betastar': r'$\beta_*$',
          'n_att': r'$n_{\rm att}$'}
 
 
-def fig_triangle(runs, params=None, out=None):
+def fig_triangle(runs, params=None, out=None, width=None, fs=None):
     """Corner plot. Colours come from run_style, so a run is the same colour
     here as in every other panel; with unrelated runs the fallback is DISTINCT,
     whose first three (blue, red, gold) are far apart in hue rather than being
@@ -754,12 +775,29 @@ def fig_triangle(runs, params=None, out=None):
     # separates them. The dash that run_style derives from the data selection is
     # for LINE plots, where colours may repeat across panels; here every run
     # already has its own colour, so the contours stay solid and filled.
-    return mt.triangle([(r.label, r.chain, r.cols, r.color,
-                         dict(filled=getattr(r, 'filled', True),
-                              ls=r.ls if getattr(r, 'styled', False) else '-'))
-                        for r in sel],
-                       [(p, LATEX.get(p, p.replace('_', r'\_'))) for p in params],
-                       out=out)
+    # SIZED FOR THE PAGE: `width` is the printed width (default the full page,
+    # since a corner of 7-9 parameters is unreadable in one column), split
+    # evenly into panels; label and tick fonts and tick sizes from PAPER.
+    width, fs = width or PAPER['page_w'], fs or PAPER['fs']
+    fig = mt.triangle([(r.label, r.chain, r.cols, r.color,
+                        dict(filled=getattr(r, 'filled', True),
+                             ls=r.ls if getattr(r, 'styled', False) else '-'))
+                       for r in sel],
+                      [(p, LATEX.get(p, p.replace('_', r'\_'))) for p in params],
+                      out=None, panel=width / len(params), label_fs=fs,
+                      tick_fs=fs - 1.5, thin_to=20000)
+    # margins as small as the labels allow, so the cropped figure is close to
+    # `width` and prints at the font set in PAPER; gaps wide enough that the
+    # rotated tick labels of neighbouring panels do not touch
+    fig.subplots_adjust(left=0.07, right=0.995, bottom=0.075, top=0.995,
+                        wspace=0.12, hspace=0.12)
+    for ax in fig.axes:
+        ax.tick_params(length=PAPER['tick_len'], width=PAPER['tick_w'], pad=1.5)
+        for sp in ax.spines.values():
+            sp.set_linewidth(PAPER['spine_w'])
+    if out:
+        fig.savefig(out, dpi=PAPER['dpi'], bbox_inches='tight', pad_inches=0.015)
+    return fig
 
 
 def fig_sfr_mh(runs, zs=(5., 7., 9.), out=None, n_draw=120):
@@ -836,7 +874,8 @@ def fig_epsstar(runs, zs=(5., 8., 11.), out=None, n_draw=120):
     return fig
 
 
-def fig_sigma_muv(runs, zg=None, out=None, n_draw=200):
+def fig_sigma_muv(runs, zg=None, out=None, n_draw=200, width=None, fs=None,
+                  band_pct=(16., 84.)):
     """sigma_MUV(z), per draw, through mz.sigma_MUV_of_z.
 
     The form is read from the RUN's manifest via sigma_keys and evaluated by the
@@ -844,11 +883,20 @@ def fig_sigma_muv(runs, zg=None, out=None, n_draw=200):
     either form out here would give an accretion-form run a flat line -- on the
     figure that IS the sigma(z) result.
 
-    ylim is left free: sigma(12.5) reaches ~1.9 under the fitted accretion form,
-    so a fixed ceiling clips the 84th percentile.
+    Each run is drawn only over the redshifts its UV LF reaches: to C.z_uvlf_max()
+    (frozen above it, dotted line) when the JWST bins are in, to the last HST
+    redshift when they are not -- beyond it an HST-only curve would be an
+    extrapolation of a growth the HST data do not measure. Solid = the growth
+    parameter was sampled, dashed = held. Sizes from PAPER; the line styles are
+    explained in the caption, not in a title.
+
+    ylim is left free: sigma(12.5) reaches ~2 under the fitted accretion form,
+    so a fixed ceiling clips the upper percentile.
     """
+    width, fs = width or PAPER['col_w'], fs or PAPER['fs']
     zg = np.linspace(3.5, 13., 100) if zg is None else zg
-    fig, ax = plt.subplots(figsize=(6.4, 4.3), constrained_layout=True)
+    z_hst = float(np.max(uvlf_data('hst', False)[:, 0]))
+    fig, ax = plt.subplots(figsize=(width, 0.68 * width))
     for r in runs:
         sk = sigma_keys(r)
         acc = sk['sigma_z_model'] == 'acc'
@@ -856,26 +904,28 @@ def fig_sigma_muv(runs, zg=None, out=None, n_draw=200):
         gv = (r.col(grow) if r.has(grow)
               else np.full(len(r.chain), float(sk[grow])))
         s0 = r.col('sigma_MUV')
+        zr = zg if r.flags.get('jwst_uvlf', True) else zg[zg <= z_hst]
         cur = np.array([
-            mz.sigma_MUV_of_z(zg, s0[i], model='acc', sigma_acc=gv[i],
+            mz.sigma_MUV_of_z(zr, s0[i], model='acc', sigma_acc=gv[i],
                               index=sk['sigma_acc_index'],
                               z_freeze=C.z_uvlf_max())
             if acc else
-            mz.sigma_MUV_of_z(zg, s0[i], gv[i], sk['sigma_break'],
+            mz.sigma_MUV_of_z(zr, s0[i], gv[i], sk['sigma_break'],
                               z_freeze=C.z_uvlf_max())
             for i in r.sample(n_draw)])
-        ax.fill_between(zg, np.percentile(cur, 16, axis=0),
-                        np.percentile(cur, 84, axis=0), color=r.color, alpha=0.25, lw=0)
-        ax.plot(zg, np.median(cur, axis=0), color=r.color, lw=1.8,
+        lo, hi = np.percentile(cur, list(band_pct), axis=0)
+        ax.fill_between(zr, lo, hi, color=r.color, alpha=0.25, lw=0)
+        ax.plot(zr, np.median(cur, axis=0), color=r.color, lw=PAPER['lw'],
                 ls='-' if r.has(grow) else '--', label=r.label)
-    ax.axvline(C.z_uvlf_max(), color='0.6', lw=0.8, ls=':', zorder=0)
-    ax.set(xlabel='$z$', ylabel=r'$\sigma_{M_{\rm UV}}(z)$ [mag]')
+    ax.axvline(C.z_uvlf_max(), color='0.6', lw=PAPER['spine_w'], ls=':', zorder=0)
+    ax.set_xlabel('$z$', fontsize=fs, labelpad=1.)
+    ax.set_ylabel(r'$\tilde\sigma_{M_{\rm UV}}(z)$ [mag]', fontsize=fs, labelpad=1.5)
     ax.set_ylim(bottom=0.)
-    ax.legend(fontsize=8, frameon=False)
-    ax.set_title('solid: growth sampled    dashed: fixed    '
-                 'dotted: frozen above', fontsize=9)
+    _ticks(ax, fs)
+    ax.legend(fontsize=fs - 0.5, frameon=False, loc='upper left', handlelength=1.6)
+    fig.subplots_adjust(left=0.13, right=0.98, top=0.98, bottom=0.15)
     if out:
-        fig.savefig(out, dpi=300, bbox_inches='tight')
+        fig.savefig(out, dpi=PAPER['dpi'], bbox_inches='tight', pad_inches=0.015)
     return fig
 
 
@@ -986,7 +1036,7 @@ def _fitted(run, module, dset):
 
 
 def fig_uvlf(runs, out=None, n_draw=60, which='all', ncol=None, band=True,
-             width=3.4, fs=7.0, xlim=None, ylim=None, chi2='best',
+             width=None, fs=None, xlim=None, ylim=None, chi2='best',
              band_pct=(16., 84.)):
     """Model against the UV LF data, one panel per redshift.
 
@@ -1047,6 +1097,7 @@ def fig_uvlf(runs, out=None, n_draw=60, which='all', ncol=None, band=True,
            space.
     """
     assert which in ('all', 'unlensed', 'lensed'), which
+    width, fs = width or PAPER['col_w'], fs or PAPER['fs']
     # dustz per RUN: it changes the DATA, so a run fitted with it on must not be
     # compared against points prepared with it off.
     _dz = _dustz_of(runs)
@@ -1129,12 +1180,12 @@ def fig_uvlf(runs, out=None, n_draw=60, which='all', ncol=None, band=True,
             lo, hi = np.percentile(cur, list(band_pct), axis=0)
             if band:
                 ax.fill_between(Mg, lo, hi, color=r.color, alpha=0.30, lw=0)
-            ax.plot(Mg, np.median(cur, axis=0), color=r.color, lw=1.1,
+            ax.plot(Mg, np.median(cur, axis=0), color=r.color, lw=PAPER['lw'],
                     ls='--' if pred else '-')
         # E is (2, N): [sigma_minus, sigma_plus] (P2.9); symmetric for HST
         for X, Y, E, _dMa, _zr, key in layers:
             ax.errorbar(X, Y, yerr=E, ls='None', zorder=5, color=MK[key]['mec'],
-                        elinewidth=0.6, capsize=0., **MK[key])
+                        elinewidth=PAPER['err_w'], capsize=0., **MK[key])
             seenX.append(X)
             # a bar whose lower end is <= 0 has no lower end on a log axis, so
             # it must not enter the minimum -- clipping it to a small number
@@ -1142,12 +1193,8 @@ def fig_uvlf(runs, out=None, n_draw=60, which='all', ncol=None, band=True,
             _lo = Y - E[0]
             seenY.append(np.concatenate([Y, Y + E[1], _lo[_lo > 0]]))
         ax.set_yscale('log')
-        ax.tick_params(direction='in', top=True, right=True, which='both',
-                       labelsize=fs - 0.5, length=2.2, width=0.5, pad=1.5)
         ax.yaxis.set_minor_locator(plt.NullLocator())   # a full log comb in a
-        ax.tick_params(which='minor', length=1.2)        # 1 inch panel smears
-        for s in ax.spines.values():
-            s.set_linewidth(0.6)
+        _ticks(ax, fs)                                   # 1 inch panel smears
         ax.text(0.05, 0.93, title, transform=ax.transAxes, fontsize=fs - 0.5,
                 va='top', ha='left')
 
@@ -1262,11 +1309,11 @@ def fig_uvlf(runs, out=None, n_draw=60, which='all', ncol=None, band=True,
                handlelength=1.6, handletextpad=0.5, columnspacing=1.2,
                borderaxespad=0.)
     if out:
-        fig.savefig(out, dpi=400, bbox_inches='tight', pad_inches=0.015)
+        fig.savefig(out, dpi=PAPER['dpi'], bbox_inches='tight', pad_inches=0.015)
     return fig
 
 
-def fig_half(runs, out=None, n_draw=60, ncol=2, band=True, width=3.4, fs=7.0,
+def fig_half(runs, out=None, n_draw=60, ncol=2, band=True, width=None, fs=None,
              xlim=None, ylim=None, chi2='best', band_pct=(16., 84.),
              merge=((4.45, 4.50),), mean_stop=True):
     """Model against the Halpha luminosity function, one panel per redshift.
@@ -1298,6 +1345,7 @@ def fig_half(runs, out=None, n_draw=60, ncol=2, band=True, width=3.4, fs=7.0,
            likelihood, divided by their number. N is 3 to 9 here, so
            sigma(chi2/N) runs 0.5 to 0.8 -- read these as very noisy.
     """
+    width, fs = width or PAPER['col_w'], fs or PAPER['fs']
     ha = half_data()
     # (z1, z2, dset, z_eff) per bin, then grouped into panels
     bins = sorted({(r[1], r[2], int(r[7]), r[0]) for r in ha},
@@ -1356,14 +1404,14 @@ def fig_half(runs, out=None, n_draw=60, ncol=2, band=True, width=3.4, fs=7.0,
             lo, hi = np.percentile(cur, list(band_pct), axis=0)
             if band:
                 ax.fill_between(Lg, lo, hi, color=r.color, alpha=0.30, lw=0)
-            ax.plot(Lg, np.median(cur, axis=0), color=r.color, lw=1.1,
+            ax.plot(Lg, np.median(cur, axis=0), color=r.color, lw=PAPER['lw'],
                     ls='--' if pred else '-')
 
         for b in G:
             d = rows[b]
             X, Y, E = d[:, 3], d[:, 5], np.vstack([d[:, 8], d[:, 6]])   # [sigma-, sigma+]
             ax.errorbar(X, Y, yerr=E, ls='None', zorder=5,
-                        color=MK[b[2]]['mec'], elinewidth=0.6, capsize=0.,
+                        color=MK[b[2]]['mec'], elinewidth=PAPER['err_w'], capsize=0.,
                         **MK[b[2]])
             seenX.append(X)
             _lo = Y - E[0]
@@ -1382,12 +1430,8 @@ def fig_half(runs, out=None, n_draw=60, ncol=2, band=True, width=3.4, fs=7.0,
 
         title = '$z=' + '$, $z='.join(f'{b[3]:g}' for b in G) + '$'
         ax.set_yscale('log')
-        ax.tick_params(direction='in', top=True, right=True, which='both',
-                       labelsize=fs - 0.5, length=2.2, width=0.5, pad=1.5)
         ax.yaxis.set_minor_locator(plt.NullLocator())
-        ax.tick_params(which='minor', length=1.2)
-        for sp in ax.spines.values():
-            sp.set_linewidth(0.6)
+        _ticks(ax, fs)
         ax.text(0.05, 0.93, title, transform=ax.transAxes, fontsize=fs - 0.5,
                 va='top', ha='left')
 
@@ -1470,12 +1514,12 @@ def fig_half(runs, out=None, n_draw=60, ncol=2, band=True, width=3.4, fs=7.0,
                handlelength=1.6, handletextpad=0.5, columnspacing=1.2,
                borderaxespad=0.)
     if out:
-        fig.savefig(out, dpi=400, bbox_inches='tight', pad_inches=0.015)
+        fig.savefig(out, dpi=PAPER['dpi'], bbox_inches='tight', pad_inches=0.015)
     return fig
 
 
-def fig_decrement(runs, out=None, n_draw=200, ncol=1, band=True, width=3.4,
-                  fs=7.0, height=3.8, xlim=None, ylim=None, chi2='best',
+def fig_decrement(runs, out=None, n_draw=200, ncol=1, band=True, width=None,
+                  fs=None, height=3.8, xlim=None, ylim=None, chi2='best',
                   band_pct=(16., 84.), scatter=True, zbins=None,
                   data_file='decrement_sandles_tsujita.txt'):
     """Balmer decrement vs SFR, one panel per redshift bin.
@@ -1521,6 +1565,7 @@ def fig_decrement(runs, out=None, n_draw=200, ncol=1, band=True, width=3.4,
            (sigma_meas^2 + sigma_int^2 + sigma_sfr^2). The Tsujita rows count
            only for runs with dec_tsujita on. None -> no annotation.
     """
+    width, fs = width or PAPER['col_w'], fs or PAPER['fs']
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
     from matplotlib.ticker import NullLocator, FormatStrFormatter
@@ -1588,7 +1633,7 @@ def fig_decrement(runs, out=None, n_draw=200, ncol=1, band=True, width=3.4,
                                 zorder=2)
                 ax.plot(sg, lo, color=r.color, lw=0.35, alpha=0.9, zorder=2)
                 ax.plot(sg, hi, color=r.color, lw=0.35, alpha=0.9, zorder=2)
-            ax.plot(sg, med, color=r.color, lw=1.1, ls=r.ls, zorder=4)
+            ax.plot(sg, med, color=r.color, lw=PAPER['lw'], ls=r.ls, zorder=4)
 
         # ---- data: bars are sigma_meas, asymmetric in D, symmetric in log D -
         for tsu in (False, True):
@@ -1596,15 +1641,12 @@ def fig_decrement(runs, out=None, n_draw=200, ncol=1, band=True, width=3.4,
             ax.errorbar(ls_d[s], D_d[s],
                         yerr=[D_d[s] * (1. - 10**-sig_d[s]),
                               D_d[s] * (10**sig_d[s] - 1.)],
-                        ls='None', color='0.15', elinewidth=0.6, capsize=0.,
+                        ls='None', color='0.15', elinewidth=PAPER['err_w'], capsize=0.,
                         zorder=5, **MK[tsu])
 
         ax.axhline(mz.CASE_B_DECREMENT, color='0.35', ls='--', lw=0.7, zorder=0)
         ax.set_yscale('log')
-        ax.tick_params(direction='in', top=True, right=True, which='both',
-                       labelsize=fs - 0.5, length=2.2, width=0.5, pad=1.5)
-        for sp in ax.spines.values():
-            sp.set_linewidth(0.6)
+        _ticks(ax, fs)
         ax.text(0.04, 0.92, rf'${z1:g}\leq z<{z2:g}$', transform=ax.transAxes,
                 fontsize=fs - 0.5, va='top', ha='left')
 
@@ -1676,7 +1718,7 @@ def fig_decrement(runs, out=None, n_draw=200, ncol=1, band=True, width=3.4,
                handlelength=1.6, handletextpad=0.5, columnspacing=1.0,
                borderaxespad=0.)
     if out:
-        fig.savefig(out, dpi=400, bbox_inches='tight', pad_inches=0.015)
+        fig.savefig(out, dpi=PAPER['dpi'], bbox_inches='tight', pad_inches=0.015)
     return fig
 
 
@@ -1925,7 +1967,7 @@ def fig_halo_coverage(run, z=5.0, out=None, extra=None):
     return fig
 
 
-def fig_covariance(run, params=None, out=None, ratios=False, width=3.4, fs=7.0,
+def fig_covariance(run, params=None, out=None, ratios=False, width=None, fs=None,
                    digits=2, lead0=False):
     """Correlation matrix of one run, blocks labelled by the likelihoods their
     parameters enter. Built at single-column width, sizes from `fs`.
@@ -1955,6 +1997,7 @@ def fig_covariance(run, params=None, out=None, ratios=False, width=3.4, fs=7.0,
               a0 a1 a2 b0 b1 b2, but the file order is a0 a1 a2 aq b0 b1 b2, so
               three labels were wrong and b2 was dropped.
     """
+    width, fs = width or PAPER['col_w'], fs or PAPER['fs']
     from matplotlib.patches import Rectangle
     from matplotlib.textpath import TextPath
 
@@ -2023,7 +2066,7 @@ def fig_covariance(run, params=None, out=None, ratios=False, width=3.4, fs=7.0,
     ax.set_yticklabels(labels, fontsize=fs - 0.5)
     ax.tick_params(length=0, pad=1.5)
     for sp in ax.spines.values():
-        sp.set_linewidth(0.6)
+        sp.set_linewidth(PAPER['spine_w'])
 
     # ---- a number in every cell ---------------------------------------------
     # the widest string, e.g. "-.88", MEASURED in the current font at 1 pt,
@@ -2066,11 +2109,11 @@ def fig_covariance(run, params=None, out=None, ratios=False, width=3.4, fs=7.0,
     ax.set(xlim=(-0.5, n - 0.5), ylim=(n - 0.5, -0.5))
 
     cb = fig.colorbar(im, cax=cax, ticks=[-1, -0.5, 0, 0.5, 1])
-    cb.ax.tick_params(labelsize=fs - 1.0, length=2, width=0.5, pad=1)
-    cb.outline.set_linewidth(0.5)
+    cb.ax.tick_params(labelsize=fs - 1.0, length=PAPER['tick_len'], width=PAPER['tick_w'], pad=1)
+    cb.outline.set_linewidth(PAPER['spine_w'])
     cb.set_label('correlation coefficient', fontsize=fs - 0.5, labelpad=2)
     if out:
-        fig.savefig(out, dpi=400, bbox_inches='tight', pad_inches=0.015)
+        fig.savefig(out, dpi=PAPER['dpi'], bbox_inches='tight', pad_inches=0.015)
     return fig
 
 
