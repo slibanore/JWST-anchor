@@ -108,8 +108,10 @@ LINESTYLES = ['-', '--', '-.', (0, (3, 1, 1, 1)), ':', (0, (5, 1))]
 # it whenever its own `width`/`fs` is left at None. Widths are the PRINTED
 # widths (revtex: one column 3.4 in, the page 7.0 in), so a font set here is the
 # font on paper.
-PAPER = dict(col_w=3.4, page_w=7.0, fs=7.0, tick_len=2.2, tick_minor=1.2,
-             tick_w=0.5, spine_w=0.6, lw=1.1, err_w=0.6, dpi=400)
+PAPER = dict(col_w=3.4, page_w=7.0, fs=8.0, tick_len=2.5, tick_minor=1.4,
+             tick_w=0.5, spine_w=0.6, lw=1.1, err_w=0.6, dpi=600)
+# These defaults ARE the paper's style, so a notebook that does not set them
+# (R1, S1, the EoR budget) draws its figures exactly like notebook 07 does.
 
 
 def _ticks(ax, fs, minor=True):

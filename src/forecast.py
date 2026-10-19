@@ -266,7 +266,10 @@ def sigma_line_dex(th, line, rr, logsfr=1.0, z=5.3, freeze_z='data'):
     x = _x_dust(th, logsfr, z, freeze_z)
     p_eff = _p_eff(th, line, rr, logsfr, x, z)
     rat = _att_ratio(th, line)
-    sfr_term = th['f_Ha'] * p_eff * sigma_MUV_of(th, z) / 2.5
+    # the sigma_MUV term is frozen at the same redshift as the dust term (I18)
+    fz = _resolve_freeze(freeze_z)
+    z_s = np.asarray(z, dtype=float) if fz is None else np.minimum(np.asarray(z, dtype=float), fz)
+    sfr_term = th['f_Ha'] * p_eff * sigma_MUV_of(th, z_s) / 2.5
     dust_term = 0.4 * rat * mz.sd_A_trunc(x, th['sigma_A'])
     return np.sqrt(sfr_term**2 + dust_term**2 + _sigma_int(line, rr)**2)
 
@@ -290,6 +293,13 @@ def sigma_LMh_dex_of_z(th, line, rr, logsfr=1.0, freeze_z='data'):
                               freeze_z=freeze_z)
     return f
 
+def sigma_LMh_dex_of_zsfr(th, line, rr, freeze_z='data'):
+    """A CALLABLE (z, log10 SFR) -> sigma_line_dex [dex], for oLIMpus
+    Line_Parameters.sigma_LMh_dex_of_zsfr: the scatter of each halo at its own
+    SFR, i.e. exactly the scatter the likelihood constrains (P8.1)."""
+    def f(z, logsfr):
+        return sigma_line_dex(th, line, rr, logsfr=logsfr, z=z, freeze_z=freeze_z)
+    return f
 
 def cov_ln_pair(th, l1, l2, rr, logsfr=1.0, z=5.3, freeze_z='data'):
     """Covariance of ln L between two lines, for the cross-spectrum.
