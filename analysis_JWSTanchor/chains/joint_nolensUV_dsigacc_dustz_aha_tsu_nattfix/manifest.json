@@ -22,6 +22,7 @@
   "dec_tsujita": true,
   "fix_natt": true,
   "fix_pHa": false,
+  "half_logl_max": 43.0,
   "fix_backbone": true,
   "backbone_from": "uvlf"
  },
@@ -175,8 +176,9 @@
   "LOGSFR_PIV_RATIO": 0.6,
   "LOGSFR_PIV_DUST": 1.0,
   "CASE_B_DECREMENT": 2.86,
-  "KAPPA_UV": 1.15e-28,
+  "KAPPA_UV": 1.31e-28,
   "KAPPA_HA_LOG": 41.1,
+  "LIKELIHOOD_VERSION": 2,
   "MAG_ZP": 51.63,
   "ALPHA_ACCRETION": 0.79,
   "CHABRIER_TO_SALPETER": 0.2,
@@ -192,8 +194,8 @@
   "NATT_FIXED": 1.177,
   "Z_RATIO_MAX": 8.9,
   "R3R2_SFRRANGE": [
-   -0.94,
-   2.52
+   -0.88,
+   2.58
   ],
   "NATT_PRIOR": [
    1.177,
@@ -216,9 +218,9 @@
   "n_s": 0.9660499,
   "tau_reio": 0.05430842
  },
- "git": "119542b",
+ "git": "33a9766",
  "N": 200000,
  "n_chains": 4,
  "s_per_step_smoke": NaN,
- "module_hash": "c316cbb6740e"
+ "module_hash": "b3bae2961ff3"
 }

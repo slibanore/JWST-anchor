@@ -48,6 +48,10 @@
    "rows": 68,
    "desc": "likelihood input: Sandles+24 + Tsujita+25 decrements"
   },
+  "decrement_sandles_tsujita_nonpara.txt": {
+   "rows": 68,
+   "desc": "SFH variant: Tsujita+25 with non-parametric SFRs"
+  },
   "ratios_nakajima23.csv": {
    "rows": 183,
    "desc": "COMMITTED INPUT: Nakajima+23 Table D1 ratios"
@@ -63,6 +67,6 @@
   "z_uvlf_max": 12.5
  },
  "data_dir": "/mnt/DATA/coding/LIMhighz_JWST/data_jwst",
- "module_hash": "c316cbb6740e",
- "git": "119542b"
+ "module_hash": "1a34569c4d6f",
+ "git": "0b81c94"
 }

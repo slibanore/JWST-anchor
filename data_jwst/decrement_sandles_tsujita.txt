@@ -1,7 +1,7 @@
-# ALTERNATIVE LIKELIHOOD INPUT -- Sandles+24 (rows 1-51, verbatim from
+# BASELINE LIKELIHOOD INPUT -- Sandles+24 (rows 1-51, verbatim from
 # the committed file) + the usable Tsujita+25 rows. Selected by
-# config.Flags(dec_tsujita=True); the default input remains
-# sandles_decrement_data.txt. Same 6-column layout plus a 7th, so the
+# config.Flags(dec_tsujita=True), the default; sandles_decrement_data.txt is
+# the input when dec_tsujita=False. Same 6-column layout plus a 7th, so the
 # module is unchanged and the flag alone decides which file it reads.
 # Read with BalmerDec_JWST_Z21.use_row_sigma = True, which uses column 6
 # where it is > 0 and the flat rule where it is 0. launch.install()
