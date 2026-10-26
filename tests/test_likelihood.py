@@ -121,12 +121,9 @@ def test_r3_quadratic_is_in_the_model_and_r2_is_not():
 def test_no_positional_access_to_the_draws():
     """No consumer may index the R3/R2 draws by NUMBER.
 
-    aq entered the parameter vector at index 3 and shifted b0, b1, b2 and both
-    intrinsic scatters by one. Every positional access then read the WRONG
-    parameter, silently: figures.py reported b2 as an intrinsic scatter, the
-    notebooks unpacked RR[:6] into a0..b2, and a corner plot mislabelled its
-    axes. None of it raised. This is the fourth such break, so it is guarded
-    rather than fixed again.
+    Inserting a parameter (aq sits at index 3) shifts every later column by one,
+    and every positional access then reads the WRONG parameter, silently: a
+    scatter reported as a coefficient, a corner plot with mislabelled axes.
 
     Consumers must go through ratios.PAR_NAMES -- directly, or via figures.RIX
     or a notebook-local IX built from it.
@@ -134,9 +131,7 @@ def test_no_positional_access_to_the_draws():
     import ast as _ast
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     bad = []
-    # src/forecast.py and the notebooks were NOT scanned until 2026-08-24,
-    # although this docstring claimed to guard every consumer. They happen to be
-    # correct; the guard now covers them.
+    # every consumer is scanned: src/, src/forecast.py and the notebooks
     import glob as _glob
     targets = ['src/figures.py', 'src/forecast.py', 'src/model.py']
     targets += sorted(os.path.relpath(f, root)
@@ -193,7 +188,7 @@ def test_ignoring_limits_biases_the_fit():
 
 
 def test_group_masks_must_partition():
-    """The `.all` vs `.all()` bug, made impossible to reintroduce."""
+    """`.all` (always truthy) instead of `.all()` must not pass the check."""
     d = _simulate()
     n = len(d)
     try:
@@ -289,11 +284,10 @@ def _forecast_with_frozen_edges():
 def test_cov_ln_pair_matches_sigma_line_on_the_diagonal():
     """cov_ln_pair(L, L) must equal sigma_line_dex(L)^2 ln10^2.
 
-    It did not: the intrinsic term was applied only for l1 != l2 (through rho),
-    so the diagonal was short by sigma_int_L^2 ln10^2 -- for [OIII] the largest
-    non-dust contribution. A cross-spectrum code that called the pair function
-    for a line with itself would have got an [OIII] auto-variance missing its
-    intrinsic scatter, silently."""
+    If the intrinsic term were applied only for l1 != l2 (through rho), the
+    diagonal would be short by sigma_int_L^2 ln10^2 -- for [OIII] the largest
+    non-dust contribution -- and a cross-spectrum code calling the pair function
+    for a line with itself would miss that scatter, silently."""
     FC = _forecast_with_frozen_edges()
     th, rr, ln10 = _th(), _rr(), np.log(10.)
     for line in ('Ha', 'Hb', 'OIII', 'OII'):
@@ -313,9 +307,9 @@ def test_cov_ln_pair_matches_sigma_line_on_the_diagonal():
 def test_line_scatter_grows_with_redshift():
     """sigma_line_dex must use sigma_MUV(z), not the sampled sigma_MUV.
 
-    It read th['sigma_MUV'] directly and used z only for the dust term, so the
-    forecast's line scatter was flat in redshift while the model paper's
-    headline result is that sigma_MUV grows by ~0.22 per unit z above z = 8.
+    Reading th['sigma_MUV'] directly would make the forecast's line scatter flat
+    in redshift, while the model paper's headline result is that sigma_MUV grows
+    with redshift.
     SPHEREx reaches z = 9.3 (Hbeta), 9.0 ([OIII]) and 12.4 ([OII])."""
     FC = _forecast_with_frozen_edges()
     rr = _rr()
@@ -389,9 +383,8 @@ def test_scatter_under_the_accretion_form():
             raise AssertionError(f'a missing {drop} was silently defaulted')
         
 def test_redshift_freezes_are_independent():
-    """Three trends, three data ranges, three freezes. beta1 used to be frozen
-    at the RATIO ceiling (8.9) rather than at the decrement sample's own limit,
-    about two units of redshift too far."""
+    """Three trends, three data ranges, three freezes: beta1 freezes at the
+    decrement sample's own limit, not at the RATIO ceiling (8.9)."""
     FC = _forecast_with_frozen_edges()
     th, rr = _th(), _rr()
     logL = FC.make_logL_of(th, rr)
@@ -403,7 +396,7 @@ def test_redshift_freezes_are_independent():
     import config as _C
     zr = _C.R3R2_ZRANGE[1]
     assert abs(logL('OII', 1.5, zr + 3.) - logL('OII', 1.5, zr)) < 1e-12
-    # a vector z must work: this was float(np.clip(...)) and raised
+    # a vector z must work (a float(np.clip(...)) would raise)
     out = logL('OIII', np.array([0.5, 1.0, 1.5]), 6.0)
     assert np.shape(out) == (3,)
 
@@ -416,10 +409,8 @@ if __name__ == '__main__':
     est_n = _mle(_ignore_limits(d))
     for k in ('a0', 'a1', 'aq', 'b0', 'b1', 's3', 's2', 'rho'):
         print(f'{k:6s} {TRUTH[k]:+8.3f} {est[k]:+10.3f} {est_n[k]:+10.3f}')
-    # NAME-DRIVEN, as in test_conventions.py and test_data.py. This block used
-    # to list the test functions by hand, so a test added to the file was never
-    # run by `python tests/test_likelihood.py` -- which is how a suite quietly
-    # stops covering what it claims to.
+    # NAME-DRIVEN, as in test_conventions.py and test_data.py: a hand-written
+    # list would silently skip a test added to the file.
     fns = [v for k, v in sorted(globals().items())
            if k.startswith('test_') and callable(v)]
     for fn in fns:

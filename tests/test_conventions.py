@@ -7,12 +7,12 @@ second, so it can be the first thing anyone runs on a fresh clone.
     pytest tests/test_conventions.py -v
     python tests/test_conventions.py
 
-Every check here exists because the corresponding mistake was actually made in
-this project and cost time to find. A constant defined twice with two values; a
+Every check here guards against a mistake that raises no error: a constant
+defined twice with two values; a
 switchable parameter that stayed in `use_nuisance` after leaving the .param
 file; the doublet factor applied to the wrong oxygen line; f_Halpha moved
-between the variance and the standard deviation. None of those raise an error
-when they happen -- they produce plausible, wrong numbers.
+between the variance and the standard deviation. Each produces plausible,
+wrong numbers.
 """
 import os
 import re
@@ -59,8 +59,8 @@ def test_case_b_is_fixed_not_sampled():
 
 
 def test_retired_parameters_are_gone():
-    """Q, Mturn_fixed and the mass-dependent dsigma_MUV_dlogMh were retired.
-    A leftover reference means some code path still expects them."""
+    """Q, Mturn_fixed and the mass-dependent dsigma_MUV_dlogMh are not part of
+    the model. A reference to them means some code path still expects them."""
     for name in ('Q', 'Mturn_fixed', 'dsigma_MUV_dlogMh'):
         assert not hasattr(mz, name), f'{name} survives in model.py'
     for f in (C.Flags(sector='joint'), C.Flags(sector='uvlf'),
@@ -78,9 +78,9 @@ def test_likelihood_data_constants_match_config():
                         'likelihoods_jwst')
     if not os.path.isdir(root):
         return                                    # modules not present in this checkout
-    # EVERY constant a module reads that config owns. sfe_z_piv is the one
-    # this test used to omit, and omitting it is how the star-formation pivot
-    # sat at 5 in all four .data files while the model assumed 8.
+    # EVERY constant a module reads that config owns, sfe_z_piv included: a
+    # mismatch would put the star-formation pivot of the .data files and of the
+    # model at different redshifts.
     want = {'salpeter_shift': C.CHABRIER_TO_SALPETER,
             'alpha_accretion': C.ALPHA_ACCRETION,
             'kappaUV': C.KAPPA_UV,
@@ -121,8 +121,8 @@ def test_likelihood_data_constants_match_config():
                 # strip an inline comment: the .data format allows one, and
                 # several of these constants carry the reason for their value
                 got = float(val.split('#')[0].strip())
-                  # RELATIVE tolerance: max(|want|, 1) made it absolute (1e-9), which
-                  # accepted ANY kappaUV ~ 1e-28 (P2.9)
+                  # RELATIVE tolerance: an absolute one would accept ANY
+                  # kappaUV ~ 1e-28
                 assert np.isclose(got, want[key], rtol=1e-9, atol=0.), (                    f'{name}.data: {key} = {got} but config has {want[key]}')
                 seen.setdefault(key, []).append(name)
     for key in ('salpeter_shift', 'sfe_z_piv', 'frac_err', 'sigma_logsfr'):
@@ -165,10 +165,8 @@ def test_param_declares_everything_fixed():
     LITERALS (p_Ha under fix_pHa). Either omission leaves _pin_fixed nothing to
     rewrite and the run dies at launch.
 
-    This checks launch.declared_block's OUTPUT, not the source text. The
-    previous version asserted that a particular dict-comprehension string
-    appeared in launch.py, so it failed the moment the expression was edited --
-    reporting a wording change as a missing declaration. The function is lifted
+    This checks launch.declared_block's OUTPUT, not the source text, so that a
+    rewording of the expression is not reported as a missing declaration. The function is lifted
     from source rather than imported because launch pulls in CLASS, and these
     suites must run on a fresh clone.
     """
@@ -220,8 +218,8 @@ def test_pinned_sigma_inherits_its_form():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     lg = open(os.path.join(root, 'src', 'launch.py')).read()
     assert "C.source_flag(flags.backbone_from, 'sigma_break'" in lg, (
-        "the broken form's break redshift must still be inherited: the eight "
-        'legacy chains are the broken variant and pinned Halpha runs read it')
+        "the broken form's break redshift must still be inherited: chains run "
+        'under the broken form are read by pinned Halpha runs')
     assert "C.source_flag(flags.backbone_from, 'sigma_z_model'" in lg, (
         'launch must inherit the sigma(z) MODEL from the source manifest as '
         'well as the amplitude. fixed() pins whichever growth parameter the '
@@ -266,8 +264,8 @@ def test_sigma_break_form():
 
 
 def test_hst_zmin_removed():
-    """hst_zmin was implemented and then withdrawn; it must not linger in a
-    .data where launch would never set it."""
+    """hst_zmin is not a flag; it must not appear in a .data where launch would
+    never set it."""
     assert not hasattr(C.Flags(sector='uvlf'), 'hst_zmin')
     root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         'likelihoods_jwst')
@@ -362,10 +360,8 @@ def test_error_floors_are_declared_and_lensed_is_larger():
     identical errors for three lensing models differing by up to 0.38 dex), so
     they get a larger floor.
 
-    ARITHMETIC, corrected 2026-08-24. Half the median GLIMPSE model-to-model
-    spread is 0.09 dex, which as a FRACTIONAL error is ln(10) * 0.09 = 0.21,
-    i.e. 21 per cent -- not the 27 per cent this docstring, config.py and both
-    papers used to state. 21 per cent rounds to the blank-field floor, so 0.30
+    ARITHMETIC. Half the median GLIMPSE model-to-model spread is 0.09 dex, which
+    as a FRACTIONAL error is ln(10) * 0.09 = 0.21, i.e. 21 per cent. 21 per cent rounds to the blank-field floor, so 0.30
     is a deliberate round-UP covering the two lensed sets whose magnification
     systematic is not quantified at all, and must be described as such rather
     than as "measured"."""
@@ -393,11 +389,9 @@ def test_error_floors_are_declared_and_lensed_is_larger():
 
 
 def test_one_class_configuration():
-    """There were THREE CLASS settings dicts: a dead one in config carrying the
-    key 'P_k_max_1_Mpc' (underscore -- CLASS ignores it silently), one in
-    chains used to write the .param, and one hardcoded inside
-    model.run_CLASS_z21. The last two agreed only by luck; had they drifted,
-    the sigma(M) behind the MCMC and behind every figure would have differed
+    """ONE CLASS settings dict, config.CLASS_ARGS, read by chains (to write the
+    .param) and by model.run_CLASS_z21. Two copies could drift, and then the
+    sigma(M) behind the MCMC and behind every figure would differ
     with nothing to flag it."""
     assert 'P_k_max_1/Mpc' in C.CLASS_ARGS, 'the CLASS key needs a slash, not _'
     assert 'P_k_max_1_Mpc' not in C.CLASS_ARGS
@@ -435,12 +429,9 @@ def test_bbn_prior_not_declared():
     """The GALLUMI BBN prior on omega_b is removed: with cosmology fixed it is a
     constant offset that made the reported UVLF chi2 not purely a UVLF statistic.
 
-    THIS TEST USED TO ASSERT `'omega_b' not in C.GAUSS_PRIORS`, which guarded the
-    prior in the one place it never lived -- it was hardcoded in the GALLUMI
-    likelihood source and declared as `omegab_BBN*` in the .data. The assertion
-    could not fail, and the dict it referenced was itself a stale shadow of
-    NATT_PRIOR. It now checks the two places the term actually occupied.
-    Notebook 02's strip_bbn() edits the sources; nothing verified the result.
+    The term lived in two places: hardcoded in the GALLUMI likelihood source and
+    declared as `omegab_BBN*` in the .data. Notebook 02's strip_bbn() edits the
+    sources; this test verifies the result in both places.
     """
     root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         'likelihoods_jwst')
@@ -484,8 +475,8 @@ def test_direct_ratio_relations_are_linear_and_pivoted():
     d_sfr = mz.r3_direct(1.6, C.Z_PIV, *a) - mz.r3_direct(0.6, C.Z_PIV, *a)
     d_z = mz.r3_direct(C.LOGSFR_PIV_RATIO, 6.0, *a) - a[0]
     assert abs(d_sfr - a[1]) < 1e-12 and abs(d_z - a[2]) < 1e-12
-    # aq is part of R3 and is applied INSIDE r3_direct. It used to be absent
-    # here and added by each caller -- figures appended `aq * u**2` to the
+    # aq is part of R3 and is applied INSIDE r3_direct, never added by each
+    # caller -- figures appended `aq * u**2` to the
     # return value while forecast wrote the quadratic inline -- so log R3 had
     # two implementations. aq defaults to 0, which is what keeps the linear
     # checks above meaningful.
@@ -698,9 +689,9 @@ def test_scatter_uses_the_effective_slope():
     p_Ha / (p_Ha - 0.4 q), about a factor of two at the fitted slope, smearing
     the bright end and making those bins easier to populate by upscattering than
     the model's own mean relation allows. (The factor is written as the formula
-    rather than a number: the 2.15 quoted here previously was computed at a
-    superseded q and drifted out of date silently.) It was invisible until v7 because every earlier run fitted
-    A_Ha ~ 0, where the bend vanishes and the two forms agree exactly."""
+    rather than a number, so that it cannot drift out of date.) The two forms agree
+    exactly where A_Ha ~ 0, where the bend vanishes, so a fit at low dust cannot
+    reveal the difference."""
     root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         'likelihoods_jwst')
     if not os.path.isdir(root):
@@ -721,8 +712,8 @@ def test_dust_scatter_is_truncated_at_zero():
     """A = max(0, X) with X ~ N(x, sigma_A), so the realised scatter is that of
     a Gaussian truncated at zero: sigma_A well above the threshold, 0.584
     sigma_A at it, and tending to zero below, where the model says every galaxy
-    is dust-free. Both likelihoods previously used sigma_A flat, which
-    over-states the scatter exactly where most of the decrement sample sits."""
+    is dust-free. A flat sigma_A would over-state the scatter exactly where
+    most of the decrement sample sits."""
     root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         'likelihoods_jwst')
     if not os.path.isdir(root):
@@ -767,9 +758,9 @@ def test_A_Ha_floor_and_pivot():
 
 
 def test_no_fully_flat_prior_region():
-    """Under the previous forms a large part of the prior gave A_Ha = 0 for
-    EVERY galaxy, so all dust parameters were inert there at no likelihood cost
-    -- 42 per cent for the threshold parametrisation. With A1 > 0 and q > 0 that
+    """A dust law with a fully flat region gives A_Ha = 0 for EVERY galaxy
+    there, so all dust parameters are inert at no likelihood cost (42 per cent of
+    the prior for a threshold parametrisation). With A1 > 0 and q > 0 that
     region is empty: it would need A1 < -0.9 q."""
     A1lo, A1hi = C.HA_PARS['A1_dust'][1], C.HA_PARS['A1_dust'][2]
     qlo = C.HA_PARS['q_dust'][1]
@@ -1034,29 +1025,25 @@ def test_lensing_switches_are_independent():
 
 def test_priors_are_not_binding_by_construction():
     """A prior edge that the likelihood reaches SHAPES the marginal it was meant
-    to bound. Two edges were widened for exactly this reason; these assertions
-    stop them being narrowed again by accident."""
-    assert 'A_piv' not in C.HA_PARS, 'A_piv was retired in v5'
+    to bound. These assertions keep two edges wide for exactly this reason."""
+    assert 'A_piv' not in C.HA_PARS, 'A_piv is not a parameter of the dust law'
     assert C.HA_PARS['A1_dust'][1] == 0.0, (
         'A1 must be bounded positive: a negative normalisation is the flat '
-        'direction that made the previous parametrisations fail')
+        'direction of the dust law')
     assert 's_on' not in C.HA_PARS and 'alpha1' not in C.HA_PARS, (
-        'the threshold parametrisation was replaced in v7 by the linear law '
+        'the dust law is the linear one, '
         'A_Ha = max(0, A1_dust + q_dust (logSFR - 1) + r_dust (z - 5))')
     for k in ('A1_dust', 'q_dust'):
         assert C.HA_PARS[k][1] == 0.0, (
             f'{k} must be bounded positive: a negative value is the flat '
-            'direction that made the previous parametrisations fail')
-    # The ceiling must NOT bind. It was 3.0, justified as "physical" on the
-    # grounds that a wider box readmits luminosity-function turnover solutions.
-    # That argument does not hold: the turnover condition is q > p_Ha / 0.4, and
-    # p_Ha is SAMPLED over (0.3, 2.0), so the turnover was already reachable
-    # inside the old box for any p_Ha < 1.2. The model does turn over in the
+            'direction of the dust law')
+    # The ceiling must NOT bind. A narrower box cannot be justified by excluding
+    # luminosity-function turnover: the turnover condition is q > p_Ha / 0.4,
+    # reachable for sampled p_Ha in (0.3, 2.0). The model does turn over in the
     # fitted range and the paper REPORTS it -- the brightest HaLF bins can only
     # be populated by upward scatter -- so a prior must not forbid a regime the
-    # analysis then discusses. Meanwhile 6 per cent of the baseline posterior sat
-    # within 2 per cent of the old ceiling, on a parameter quoted with a
-    # symmetric error.
+    # analysis then discusses; and a ceiling at 3.0 would cut into the posterior
+    # of a parameter quoted with a symmetric error.
     assert C.HA_PARS['q_dust'][2] >= C.HA_PARS['p_Ha'][2] / 0.4, (
         'the q_dust ceiling must lie above p_Ha_max / 0.4, so that the box does '
         'not cut before the physics does')
@@ -1064,8 +1051,8 @@ def test_priors_are_not_binding_by_construction():
         'the dust pivot must sit where dust ACTS; at logSFR = 0.2 the '
         'normalisation runs negative at no likelihood cost')
     assert C.DSIG_PAR['dsigma_MUV_dz'][1] <= -0.3, (
-        'dsigma lower edge: -0.1 was binding on 33 per cent of the posterior '
-        'and redundant with sigma_MUV_floor')
+        'dsigma lower edge: an edge at -0.1 binds on a third of the posterior '
+        'and is redundant with sigma_MUV_floor')
     assert C.HA_PARS['sigma_A'][1] == 0.0, 'sigma_A >= 0 is physical, not a prior'
 
 
@@ -1080,7 +1067,7 @@ def test_priors_are_not_binding_by_construction():
 def _fn_from_source(path, name, extra=None):
     """Lift one module-level function out of a file and make it callable.
 
-    Used to compare the likelihood modules' embedded copies against the model
+    Compares the likelihood modules' embedded copies against the model
     layer WITHOUT importing MontePython, which a fresh clone need not have.
     """
     import ast as _ast
@@ -1118,9 +1105,8 @@ def test_one_attenuation_law():
     takes an explicit freeze_z and the likelihoods -- which only ever see data
     inside the fitted range -- do not.
 
-    The freeze used to be a separate function in src/forecast.py, so the two
-    disagreed by construction above z = 6.3 with nothing recording that they
-    were meant to."""
+    One freeze, shared: two separate implementations would disagree above
+    z = 6.3 with nothing recording that they were meant to agree."""
     root = _lik_root()
     if not os.path.isdir(root):
         return
@@ -1141,9 +1127,8 @@ def test_one_attenuation_law():
 
 
 def test_one_truncated_scatter():
-    """sd_A_trunc likewise. It lived in src/figures.py and was imported from
-    there by src/forecast.py, which dragged matplotlib and CLASS into the
-    forecast for one piece of algebra; it is now in src/model.py."""
+    """sd_A_trunc likewise: ONE implementation, in src/model.py, so that the
+    forecast does not import matplotlib and CLASS for one piece of algebra."""
     root = _lik_root()
     if not os.path.isdir(root):
         return
@@ -1189,9 +1174,9 @@ def test_one_undusting_relation():
 
 
 def test_one_wavelength_table():
-    """config.LAM is the only table. It was forked four ways -- 5006.84 in
-    src/forecast.py and src/model.py, 5007. in figures.tab_derived and in this
-    file -- which changes nothing numerically and is exactly why it survived."""
+    """config.LAM is the only wavelength table. Forks (e.g. 5006.84 against
+    5007.) change nothing visible numerically, which is exactly why they would
+    survive unnoticed."""
     assert set(C.LAM) >= {'Ha', 'Hb', 'OIII', 'OII'}
     assert mz.LAM_RATIO == C.LAM['Ha'] / C.LAM['Hb']
     assert mz.LAM_OIII_HA == C.LAM['OIII'] / C.LAM['Ha']
@@ -1208,8 +1193,7 @@ def test_one_wavelength_table():
         f = os.path.join(repo, rel)
         if not os.path.exists(f):
             continue
-        # CODE only: the comments in these files quote the old forked values
-        # while explaining why they were removed, which is worth keeping.
+        # CODE only: comments may quote other values while explaining them.
         code = '\n'.join(l.split('#')[0] for l in open(f).read().splitlines())
         for lit in ('5007.', '5006.84', '4861.35', '3727.29', '6562.8'):
             assert lit not in code, (
@@ -1217,17 +1201,12 @@ def test_one_wavelength_table():
 
 
 def test_dkappa_prior_is_switchable_and_declared():
-    """The Gaussian on dkappa was applied UNCONDITIONALLY by the HaLF
-    likelihood, with its width living only in the committed .data: config could
-    not change it, launch.install did not write it, no test pinned it and no tag
-    recorded it. Against a dkappa posterior of width ~0.15 an N(0, 0.3) is
-    BINDING, so it shaped the xi_ion result while the paper described the prior
-    as uniform.
-
-    Now: a flag, off by default, in the tag, written from config."""
+    """The Gaussian on dkappa is a FLAG, off by default, recorded in the tag and
+    written from config. Against a dkappa posterior of width ~0.15 an N(0, 0.3)
+    is BINDING, so applied unconditionally it would shape the xi_ion result while
+    the paper describes the prior as uniform."""
     assert not hasattr(C, 'GAUSS_PRIORS'), (
-        'GAUSS_PRIORS was a shadow copy: it held n_att (1.2, 0.3) while the live '
-        'prior was NATT_PRIOR (1.08, 0.45), and nothing read either entry')
+        'GAUSS_PRIORS must not exist: NATT_PRIOR is the only n_att prior')
     assert C.Flags(sector='joint').dkappa_prior is False
     assert 'dkprior' in C.make_tag(C.Flags(sector='joint', dkappa_prior=True))
     assert 'dkprior' not in C.make_tag(C.Flags(sector='joint'))
@@ -1305,10 +1284,9 @@ def test_one_scatter_evolution():
     scatter of this kind and carries no copy.) All five must agree at every z
     under BOTH forms.
  
-    This is the test the accretion form made mandatory. The copies were already
-    out of step once: the freeze lived in model.py alone, so above z_uvlf_max
-    the likelihood and the forecast disagreed by construction, and nothing
-    recorded that they were meant to match.
+    The freeze must be the same in the likelihood and in the forecast: if it
+    lived in one place only, the two would disagree above z_uvlf_max by
+    construction.
  
     z_freeze is a literal here, not C.z_uvlf_max(): this file must run on a
     fresh clone with no manifest. What is tested is that the five copies agree
@@ -1423,8 +1401,8 @@ def test_one_decrement_scatter():
 
 def test_frozen_conventions_are_recorded():
     """A constant that changes the MODEL without changing any FLAG leaves no
-    trace in the tag, so the manifest has to carry it. SFE_Z_PIV was wrong for a
-    whole run suite and nothing on disk could have revealed it."""
+    trace in the tag, so the manifest has to carry it; otherwise a wrong value
+    would leave nothing on disk to reveal it."""
     conv = C.frozen_conventions()
     must = {'Z_PIV', 'SFE_Z_PIV', 'LOGSFR_PIV_HA', 'LOGSFR_PIV_RATIO',
             'LOGSFR_PIV_DUST', 'CASE_B_DECREMENT', 'KAPPA_UV', 'KAPPA_HA_LOG', 'LIKELIHOOD_VERSION',
@@ -1469,13 +1447,13 @@ def test_pHa_leaves_the_vector_but_stays_declared():
     # and the UVLF sector, which has no Halpha data, must normalise it away
     assert not C.Flags(sector='uvlf', fix_pHa=True).fix_pHa
 
-    # ======================= P2.9: copies introduced by the rerun =======================
+    # ======================= copies of the likelihood algebra =======================
 def test_one_barlow_chi2():
     """The asymmetric-error chi^2 (Barlow 2004, dimidiated Gaussian) is written
     out three times: src/model.py (reference, used by figures and the notebooks)
     and the two luminosity-function likelihoods. They must agree, and the
     reference must have the defining properties, including NO plateau far from
-    the point (the variable-width form had one; P2.9)."""
+    the point (a variable-width form would have one)."""
     root = _lik_root()
     grid = [(m, 1.0, a, b) for m in (0.2, 0.7, 1.0, 1.3, 2.5, 30.)
             for a, b in ((0.5, 0.3), (0.2, 0.2), (0.23, 0.34), (1.24, 0.55))]
@@ -1495,7 +1473,7 @@ def test_one_barlow_chi2():
 
 def test_one_decrement_slope():
     """dlogD_dlogsfr and sigma_logD_sfr exist in src/model.py and in the
-    decrement likelihood, with the SMOOTH switch P(X > 0) since P2.9. The copies
+    decrement likelihood, with the SMOOTH switch P(X > 0). The copies
     must agree, and the switch must reduce to the hard step far from X = 0."""
     root = _lik_root()
     x = np.array([-3., -0.5, -0.1, 0., 0.1, 0.5, 3.])
@@ -1520,7 +1498,7 @@ def test_halpha_switch_is_smooth_and_matches_forecast():
     by its exact expression. It must be the smooth P(X > 0) of forecast._p_eff,
     with X dispersed by q sigma_MUV/2.5 in quadrature with sigma_A. A hard
     1[X > 0] in the likelihood against a smooth one in the forecast and the
-    figures went unnoticed until P1.3."""
+    figures would go unnoticed."""
     root = _lik_root()
     if not os.path.isdir(root):
         return
@@ -1534,7 +1512,7 @@ def test_halpha_switch_is_smooth_and_matches_forecast():
     assert 'frac = 0.5 * (1. + erf(x_dust / (s_X * np.sqrt(2.))))' in fc
 
 def test_half_logl_max_flag():
-    """P4.9: the bright-end cut of the Halpha LF is a FLAG, so the AGN-robustness
+    """The bright-end cut of the Halpha LF is a FLAG, so the AGN-robustness
     variant gets its own tag instead of colliding with the baseline's. It can only
     LOWER the cut notebook 01 applies (LOGL_MAX), it leaves every baseline tag
     unchanged, and it is normalised away where there is no Halpha data."""
@@ -1553,7 +1531,7 @@ def test_half_logl_max_flag():
         raise AssertionError('a cut above LOGL_MAX was accepted')
 
 def test_tsu_nonpara_flag():
-    """P4.5: the Tsujita SFH variant is a FLAG with its own tag token ('tsuNP'),
+    """The Tsujita SFH variant is a FLAG with its own tag token ('tsuNP'),
     leaves every baseline tag unchanged, and is normalised away wherever there
     are no Tsujita rows to swap."""
     import dataclasses as dc

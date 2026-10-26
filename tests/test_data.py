@@ -9,10 +9,10 @@ them) but NOT MontePython, CLASS, chains or a fitted model.
 
 Why these particular checks
 ---------------------------
-The worst bug in this project's history was a silently shifted column: a
-transcription lost one field partway down a table, so every subsequent row had
-its metallicity read as an ionization ratio. Nothing raised; the numbers stayed
-plausible and the fits still converged. Column-level invariants -- row counts,
+The most damaging silent error in a data file is a shifted column: a
+transcription that loses one field partway down a table makes every subsequent
+row read, e.g., a metallicity as an ionization ratio. Nothing raises; the
+numbers stay plausible and the fits still converge. Column-level invariants -- row counts,
 dataset-id sets, and above all the R23 closure identity, which ties three
 independently parsed columns together -- are what catch that class of error.
 
@@ -107,9 +107,8 @@ def test_decrement_rows_and_flags():
     assert np.all(a[:, 4] > 0), 'non-positive decrement'
     assert np.all((a[:, 0] > 3.5) & (a[:, 0] < 8.0)), 'redshift outside the sample'
     # The LAST redshift this sample reaches is where beta1's trend must be
-    # frozen when the forecast evaluates the model beyond the fitted range. It
-    # used to be frozen at the RATIO calibration's ceiling (8.9) instead --
-    # a different sector's data range, about two units of redshift too far.
+    # frozen when the forecast evaluates the model beyond the fitted range, not
+    # at the RATIO calibration's ceiling (8.9), a different sector's data range.
     # Notebook 01 measures it and records it; nothing may hardcode a copy.
     mf = f'{D}/manifest_01.json'
     if os.path.exists(mf) and 'facts' in json.load(open(mf)):
@@ -248,8 +247,7 @@ def test_ratio_calibration_range_matches_the_sample():
     Both are hard clips applied every time the forecast evaluates the oxygen
     lines, and R3 carries a quadratic term, so a clip set wider than the data
     lets the polynomial accelerate before it holds. That failure is invisible:
-    it produces a plausible plateau, not an error. R3R2_SFRRANGE was (-1.5, 2.5)
-    while the sample started at -0.94.
+    it produces a plausible plateau, not an error.
     """
     import pandas as pd
     from scipy.interpolate import PchipInterpolator
@@ -288,7 +286,7 @@ def test_ratio_calibration_range_matches_the_sample():
         f'R3R2_ZRANGE {C.R3R2_ZRANGE} vs sample [{zs.min():.3f}, {zs.max():.3f}]')
 
 def test_lf_asymmetric_errors():
-    """P2.9: every luminosity-function input carries sigma_plus (col 6) and
+    """Every luminosity-function input carries sigma_plus (col 6) and
     sigma_minus (last col), and the per-paper files sum exactly to the
     likelihood inputs in BOTH errors."""
     for comb, parts, lf_cols in (
