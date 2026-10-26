@@ -117,11 +117,11 @@ SFE_Z_PIV = 8.0           # epsilon_*(z) and Mc(z); == zeus21 AstroParams._zpivo
 CASE_B_DECREMENT = 2.86   # intrinsic Ha/Hb, Case B, Te = 1e4 K -- FIXED
 KAPPA_UV = 1.31e-28       # Murphy+11 / Kennicutt & Evans 2012 far-UV (Starburst99,
                           # Kroupa, Z_sun, constant SF over 100 Myr): 10^-43.35 x nu(1528 A),
-                          # to Salpeter with Madau & Dickinson's 0.67 (decision P2.8)
+                          # to Salpeter with Madau & Dickinson's 0.67
 KAPPA_HA_LOG = 41.10      # same model: 41.27 (Kroupa) - log10(1/0.67) = 41.10, = Kennicutt 1998
 
 # Version of the likelihood semantics. Recorded in every manifest, so run_guard
-# refuses chains sampled with other module code. 2 (P2.9): smooth dust switch
+# refuses chains sampled with other module code. 2: smooth dust switch
 # P(X > 0) in the Halpha and decrement scatter; Barlow's split (dimidiated)
 # Gaussian for the asymmetric luminosity-function errors.
 LIKELIHOOD_VERSION = 2
@@ -143,9 +143,8 @@ CHABRIER_TO_SALPETER = 0.2
 R3R2_ZRANGE = (3.8, 8.9)
 Z_RATIO_MAX = 8.9         # named because three modules clip on it
 # The SPAN OF THE FITTED SAMPLE, rounded outward: the selected Nakajima+23 rows
-# run -0.936 to +2.515 in log10 SFR. It was (-1.5, 2.5), whose lower edge sat
-# 0.56 dex below any data -- and R3 carries a QUADRATIC term, so the polynomial
-# was free to accelerate over that stretch before the clip held.
+# run -0.936 to +2.515 in log10 SFR. A wider range would let the QUADRATIC R3
+# term run outside the data before the clip holds.
 # NOT a Sanders quantity: this bounds the DIRECT calibration, which is fitted on
 # Nakajima. Sanders' own validity window is SANDERS_X_RANGE, in metallicity, and
 # it bounds the metallicity route only. The two happen to agree at the faint end
@@ -223,10 +222,10 @@ NATT_CARDELLI = 1.177
 NATT_SMC      = 1.363
 
 # Gaussian prior applied inside BalmerDec when n_att is SAMPLED (Paper II, and
-# the free-index variant). Centred on Cardelli. The width was 0.45, which spans
-# 0.28-2.08 at 2 sigma and is far wider than any curve ever measured -- it let
-# the sampler run to n_att ~ 0.4, greyer than anything physical, and the volume
-# in that tail dragged q_dust and sigma_A with it. At 0.25 the three curves above
+# the free-index variant). Centred on Cardelli. A width of 0.45 would span
+# 0.28-2.08 at 2 sigma, far wider than any measured curve, and let the sampler
+# reach n_att ~ 0.4, greyer than anything physical, dragging q_dust and sigma_A
+# with it. At 0.25 the three curves above
 # sit at -0.39, 0.0 and +0.74 sigma, which is the actual spread of the
 # literature, with room for the steeper curves reported at z > 4 (2408.05273).
 NATT_PRIOR = (NATT_CARDELLI, 0.25)   # (mean, sigma) on n_att
@@ -303,8 +302,8 @@ SIGMA_Z_MODELS = ('acc', 'broken')
 # ============================================================================
 # A run's tag encodes its FLAGS. These are not flags -- they are conventions
 # that change the model without changing any flag, so a chain carries no record
-# of them unless the manifest does. SFE_Z_PIV was wrong for an entire run suite
-# and nothing on disk could have revealed it. run_guard compares this block the
+# of them unless the manifest does. A wrong value here would leave no trace
+# in the chains themselves. run_guard compares this block the
 # way it compares priors.
 def frozen_conventions() -> dict:
     return dict(Z_PIV=Z_PIV, SFE_Z_PIV=SFE_Z_PIV,
@@ -353,7 +352,8 @@ class Flags:
     #   'acc'    sigma^2 = sigma_MUV^2 + sigma_acc^2 [g(z)/g(Z_PIV)]^(2 eta).
     #            No break, no new redshift scale, frozen above z_uvlf_max().
     #            THE FIDUCIAL.
-    #   'broken' the legacy sigma + dsig max(0, z - sigma_break) form. A run
+    #   'broken' an alternative, sigma + dsig max(0, z - sigma_break), not
+    #            used in the paper. A run
     #            under one is NOT comparable with a run under the other, which
     #            is why the tag records the model.
     sigma_acc_index: float = SIGMA_ACC_INDEX   # eta_sigma, 'acc' only
@@ -392,13 +392,13 @@ class Flags:
     #   disjoint from JADES in sky and parent sample.
     #   ON in the baseline. The sample is ALPINE/CRISTAL main-sequence galaxies,
     #   biased to the massive end by the need for high-S/N spectra (Tsujita+25
-    #   Sec. 2.1; not [CII]-selected, P2.6). It DOMINATES q and sigma_A: without
-    #   it q goes 0.70 -> 1.23 with a 2.5x larger error (P4.5), so the paper
+    #   Sec. 2.1; not [CII]-selected). It DOMINATES q and sigma_A: without
+    #   it q goes 0.70 -> 1.23 with a 2.5x larger error (paper App. C), so the paper
     #   states that the dust slope rests on these 17 rows.
     tsu_nonpara: bool = False  # decrement: Tsujita rows with their NON-PARAMETRIC SFRs
     #   The baseline uses their parametric (delayed-tau) SFR_100. Their resolved test (Fig. 4b) compares SFR_10, not SFR_100, and finds no offset for either SFH (+0.09 / -0.11 dex); the choice moves no parameter by more than 0.2 sigma (P4.5).
     #   True swaps in the continuity-prior column, to measure the SFH systematic
-    #   on q and sigma_A (P4.5). Tag token 'tsuNP' in place of 'tsu'.
+    #   on q and sigma_A (paper App. C). Tag token 'tsuNP' in place of 'tsu'.
     fix_natt: bool = False     # hold n_att at NATT_FIXED instead of sampling it
     #   The attenuation-curve index is NOT identifiable from a single Balmer
     #   ratio: it enters the decrement only through 0.4 (LAM^n - 1) A_Ha. Left
@@ -423,7 +423,7 @@ class Flags:
     half_logl_max: float = LOGL_MAX   # Halpha LF: drop bins with log L above this
     #   LOGL_MAX is the cut notebook 01 applies when it writes HaLF.txt. A LOWER
     #   value drops more bright bins at load time in HaLF_JWST_Z21: the AGN-
-    #   robustness variant of P4.9 uses 42.5, asking whether p_Ha > 1 rests on the
+    #   robustness variant (paper Sec. IV B) uses 42.5, asking whether p_Ha > 1 rests on the
     #   brightest bins. It cannot RAISE the cut: rows above LOGL_MAX are not in the
     #   file. A flag, not a change of LOGL_MAX, so the variant gets its own tag
     #   (token 'Lmax<value>') instead of colliding with the baseline's.
@@ -475,9 +475,7 @@ class Flags:
         if not self.jwst_uvlf:
             # The lensed UV LF rows live ONLY in the JWST-era file, so without it
             # lens_uvlf selects nothing. Normalised to FALSE, not True, so the
-            # token is always present: with it forced True the bare tag
-            # `uvlf_hstonly` becomes reachable, and LEGACY_TAGS maps that to a
-            # pre-grammar chain under a different parametrisation.
+            # token is always present and every tag follows one grammar.
             force['lens_uvlf'] = False
         if self.sector == 'halpha':               # no UVLF data in this run
             force.update(lens_uvlf=True, jwst_uvlf=True, hst_uvlf=True,
@@ -637,7 +635,7 @@ GALLUMI_PARS = {
 MCZ_PAR = {'dlog10Mc_dz': (0.0, -0.4, 0.4, 0.03, 1)}
 
 # ---------------------------------------------------------------------------
-# sigma_MUV(z): the accretion-rate form, and the legacy broken-linear one
+# sigma_MUV(z): the accretion-rate form (the paper's) and a broken-linear alternative
 # ---------------------------------------------------------------------------
 # The accretion rate g(z) = (1+z)H(z) is already in the backbone through
 # Eq. (2), so the form asserts that the excess dispersion tracks the rate at
@@ -648,8 +646,8 @@ MCZ_PAR = {'dlog10Mc_dz': (0.0, -0.4, 0.4, 0.03, 1)}
 # sigma_acc is the EXCESS dispersion at Z_PIV, added in quadrature, so
 # sigma(Z_PIV)^2 = sigma_MUV^2 + sigma_acc^2 exactly. Under this model
 # sigma_MUV is the FLOOR, not "the scatter below z = 8" as under the broken
-# form -- the same name, a different meaning, so old chains must be read with
-# their own manifest's model.
+# form -- the same name, a different meaning, so a chain must be read with its
+# own manifest's model.
 #
 # Upper edge 3.0 mag: sigma(Z_PIV) would then be 3.1 mag, a 1.24 dex spread in
 # SFR at fixed halo mass, past the point where a log-normal describes a
@@ -658,7 +656,7 @@ MCZ_PAR = {'dlog10Mc_dz': (0.0, -0.4, 0.4, 0.03, 1)}
 # the null is nested and testable.
 SIGACC_PAR = {'sigma_acc': (0.30, 0.0, 3.0, 0.05, 1)}
 
-# LEGACY, retained so chains written before 2026-08-26 stay loadable.
+# The growth parameter of the broken-linear alternative.
 DSIG_PAR = {'dsigma_MUV_dz': (0.0, -0.3, 0.6, 0.05, 1)}
 
 
@@ -708,18 +706,15 @@ HA_PARS = {
     # DUST: linear in logSFR, pivoted where dust acts.
     #   A_Ha = max(0, A1_dust + q_dust (logSFR - 1) + r_dust (z - 5))
     # A1_dust > 0 and q_dust > 0 make the fully-flat region EMPTY: reaching it
-    # would need A1 < -0.9 q. Under the earlier pivots that region held 42 per
-    # cent (threshold form) or 7 per cent (pivot at logSFR = 0.2) of the prior
-    # volume, and the posterior was drawn into it regardless of fit.
+    # would need A1 < -0.9 q.
     #   A1_dust  attenuation at logSFR = 1: Covelo-Paz+25 measure 0.47 mag
-    #   q_dust   mag per dex: 0.83 for A_UV (Overzier), ~0.7 (Garn & Best 2010)
+    #   q_dust   mag per dex: 0.56 at z = 5 for A_UV (Overzier), ~0.7 (Garn & Best 2010)
     #   r_dust   mag per unit z
     'A1_dust': (0.45, 0.0, 5.0, 0.12, 1),
-    # q_dust ceiling at 5.0, not 3.0: the old edge was binding while the paper
-    # quoted a symmetric measurement. The turnover condition 0.4 q > p_Ha was
-    # always reachable inside the old box for any p_Ha < 1.2, so the ceiling
-    # never excluded the turnover -- and the turnover is REPORTED as a finding
-    # rather than forbidden by a prior.
+    # q_dust ceiling at 5.0: a ceiling at 3.0 binds on the posterior. The turnover
+    # condition 0.4 q > p_Ha is reachable for any p_Ha < 2, so the box never
+    # excludes the turnover -- it is REPORTED as a finding rather than forbidden
+    # by a prior.
     'q_dust':  (0.75, 0.0, 5.0, 0.15, 1),
     # r_dust range: +-1 mag per unit z is far beyond anything the z = 4.5-6.3
     # HaLF data support, and negative values stay reachable.
@@ -728,7 +723,7 @@ HA_PARS = {
 }
 DEC_PARS = {
     'beta1': (0.0, -0.2, 0.2, 0.05, 1),
-    # start at the fiducial curve; the box is generous but no longer absurd.
+    # start at the fiducial curve; the box is generous.
     # 0.60 implies k(Hb)/k(Ha) = 1.20, greyer than any measured curve; 2.00
     # implies 1.82, steeper than SMC. The Gaussian prior above does the work.
     'n_att': (NATT_CARDELLI, 0.60, 2.00, 0.12, 1),
@@ -821,7 +816,7 @@ def source_flag(tag: str, name: str, default=0.0):
 
     A pinned growth parameter is meaningless without the FORM it was fitted
     under: applying a pinned sigma_acc through the broken formula is a different
-    model. Manifests written before 2026-08-26 carry no sigma_z_model key, so
+    model. A manifest without a sigma_z_model key predates the 'acc' form, so
     callers pass 'broken' as the default.
     """
     resolved = resolve_tag(tag)
@@ -911,13 +906,6 @@ BASELINE_JOINT = Flags(sector='joint', hst_uvlf=True, jwst_uvlf=True,
                        sigma_z_model='acc', dustz=True, decrement=True,
                        rdust=True, b1=True, aha_prior=True, dkappa_prior=False,
                        fix_natt=True)
-# The superseded broken-linear baseline, kept so chains written before
-# 2026-08-26 resolve to their own tags.
-LEGACY_JOINT_BROKEN = Flags(sector='joint', hst_uvlf=True, jwst_uvlf=True,
-                            lens_uvlf=False, lens_half=True, mcz=False,
-                            dsig=True, sigma_z_model='broken', sigma_break=8.0,
-                            dustz=True, decrement=True, rdust=True, b1=True,
-                            aha_prior=True, dkappa_prior=False)
 
 
 # ============================================================================
@@ -998,7 +986,7 @@ def run_guard(tag: str, f: Flags, force: bool = False,
             m = json.load(open(mf))
             # A flag ADDED after a run was launched is absent from its manifest.
             # That run used the flag's DEFAULT, so it matches a request only at the
-            # default (half_logl_max, added in P4.9 after the 03 and 04 reruns).
+            # default (e.g. half_logl_max).
             req = asdict(f)
             dflt = {fl.name: fl.default for fl in fields(Flags)}
             newer = {k: v for k, v in req.items() if k not in m['flags']}
@@ -1105,8 +1093,6 @@ def assert_cosmology(cosmo):
 
 
 def resolve_tag(tag: str) -> str:
-    """Directory name for a tag: the legacy name if that is what exists on disk,
-    otherwise the tag itself. Never silently invents a path."""
-    if os.path.isdir(f'{CHAIN_DIR}/{tag}'):
-        return tag
-    return tag          # does not exist yet; run_guard will say so
+    """Directory name for a tag: the tag itself. The single place where a tag
+    becomes a path; a missing directory is reported by run_guard."""
+    return tag

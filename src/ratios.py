@@ -23,8 +23,8 @@ the sample thins out, so aq may well come back consistent with zero. That is a
 useful result either way: it either measures the turnover or bounds it.
 
 This module exists so that the notebook and tests/test_likelihood.py exercise the
-SAME code; the likelihood previously lived in notebook cells, where it could not
-be imported and therefore could not be tested.
+SAME code: a likelihood written in notebook cells cannot be imported, and
+therefore cannot be tested.
 
 Four things this does that a least-squares fit cannot
 -----------------------------------------------------
