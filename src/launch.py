@@ -190,12 +190,12 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
             _set_attr(C.MP_LIK, name, 'data_file', repr(f'{C.DATA_DIR}/{_dec}'))
         if name == 'HaLF_JWST_Z21':
             _set_attr(C.MP_LIK, name, 'data_file', repr(f'{C.DATA_DIR}/HaLF.txt'))
-            # bright-end cut: LOGL_MAX in every run but the P4.9 variant
+            # bright-end cut: LOGL_MAX in every run but the 42.5 variant (paper Sec. IV B)
             _set_attr(C.MP_LIK, name, 'logL_max', flags.half_logl_max)
             _set_attr(C.MP_LIK, name, 'use_aha_prior', flags.aha_prior)
             # The dkappa Gaussian is a SWITCH, off by default. Applied
-            # unconditionally it is binding against a posterior of width ~0.15,
-            # so every xi_ion statement was conditioned on an unmentioned prior.
+            # unconditionally it would bind against a posterior of width ~0.15 and
+            # condition every xi_ion statement on a prior.
             _set_attr(C.MP_LIK, name, 'use_dkappa_prior', flags.dkappa_prior)
 
         nu = C.use_nuisance(flags, name)
@@ -291,7 +291,7 @@ def write_inputs(flags: C.Flags, tag: str, seed_from=None,
         # The pinned values ARE the source run's posterior, so the source must
         # have been fitted under the CURRENT frozen conventions. load() does not
         # check this; without the guard 04 would silently pin a backbone fitted
-        # at another kappa_UV or likelihood version (P2.9).
+        # at another kappa_UV or likelihood version.
         mf = f'{C.CHAIN_DIR}/{C.resolve_tag(src_tag)}/manifest.json'
         assert os.path.exists(mf), f'{src_tag}: no manifest, cannot verify its conventions'
         want = C.frozen_conventions()
@@ -392,7 +392,7 @@ def archive(tag: str) -> str | None:
 
 
 def load(tag: str, allow_archive: bool = False):
-    """Chains + column map for a tag, resolving legacy directory names.
+    """Chains + column map for a tag, through config.resolve_tag.
 
     allow_archive=True falls back to the most recent _archive_* folder when the
     live directory is empty -- used by seed_from, so that relaunching a

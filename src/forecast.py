@@ -142,20 +142,21 @@ def _p_eff(th, line, rr, logsfr, x_dust, z):
     # |dlogL/dlogSFR| sigma_logSFR, which is valid only where the derivative is
     # roughly constant across the scatter. At the switch-on it changes by
     # 0.4 q r_ell over ZERO width while sigma_logSFR is 0.3-0.5 dex, so the
-    # galaxies contributing at any mass near it STRADDLE it. A hard step
-    # therefore puts a discontinuity into sigma_ell and, through the log-normal
-    # boost exp[(ln10 sigma)^2/2], into the MEAN luminosity: measured at 0.09 dex
-    # at z = 5 and 0.20 dex at z = 9, visible as a step in dndot_ion/dlogMh.
+    # galaxies contributing at any mass near it STRADDLE it. A hard step would
+    # put a discontinuity into sigma_ell and, through the log-normal boost
+    # exp[(ln10 sigma)^2/2], into the MEAN luminosity: 0.09 dex at z = 5 and
+    # 0.20 dex at z = 9, a visible step in dndot_ion/dlogMh.
     #
     # P(X > 0) -- the probability that a galaxy at this halo mass is above the
-    # switch-on -- is the expectation the indicator was approximating. It is
-    # smooth, and reduces to the indicator as the scatter goes to zero. The
+    # switch-on -- is the expectation a step would approximate. It is smooth, and
+    # reduces to the step as the scatter goes to zero. The
     # scale is the dispersion of X itself: the SFR scatter propagated through q,
     # in quadrature with the intrinsic scatter of A.
     #
-    # EFFECT ON THE INTEGRATED EMISSIVITY: 0.0003 dex at z = 5, 0.0058 at z = 9,
-    # i.e. the step was cosmetic. It is fixed because a discontinuous mean
-    # luminosity is wrong, not because the number moved.
+    # On the integrated emissivity the two differ by only 0.0003 dex at z = 5 and
+    # 0.0058 at z = 9, but a discontinuous mean luminosity is wrong.
+    # the SFR scatter itself follows the UV at every z (paper App. D), so
+    # the dispersion of X uses sigma_MUV(z), not a frozen value
     s_X = np.hypot(th['q_dust'] * sigma_MUV_of(th, z) / 2.5, th['sigma_A'])
     frac = 0.5 * (1. + erf(x_dust / (s_X * np.sqrt(2.))))
     return th['p_Ha'] + add - 0.4 * th['q_dust'] * rat * frac
@@ -173,7 +174,6 @@ def _sigma_int(line, rr):
         return rr[RIX['sigma_int_R2']]
     raise ValueError(f'unknown line {line!r}')
 
-
 def _resolve_freeze(freeze_z):
     """Turn the freeze_z argument into a number or None.
 
@@ -190,6 +190,37 @@ def _resolve_freeze(freeze_z):
         return z_dust_max()
     return freeze_z
 
+def _z_scatter(z, freeze_z):
+    """The redshift capped at the last Halpha-LF redshift (or not capped, for
+    freeze_z = None): where the part of the line scatter that only the Halpha
+    data measure is evaluated (paper App. D)."""
+    fz = _resolve_freeze(freeze_z)
+    z = np.asarray(z, dtype=float)
+    return z if fz is None else np.minimum(z, fz)
+
+
+def _sfr_scatter_dex(th, z, freeze_z, excess='frozen'):
+    """f_Ha-amplified SFR scatter of the lines [dex], the factor that multiplies
+    p_eff in sigma_line_dex (paper App. D, option ii):
+
+        sigma^2 = sigma_s(z)^2 + (f_Ha^2 - 1) sigma_s(z_f)^2,  sigma_s = sigma_MUV / 2.5,
+
+    with z_f = min(z, last Halpha-LF redshift). At and below that redshift it is
+    f_Ha sigma_s(z), exactly the fitted model. Above it, the part the lines SHARE
+    with the UV keeps following sigma_s(z), which the UV LF measures to z = 12.5,
+    and only the EXCESS f_Ha^2 - 1, which the Halpha data alone measure, is held.
+    Freezing all of it would leave Halpha LESS scattered than the UV at high z,
+    although it traces star formation on the shorter timescale; letting f_Ha
+    multiply sigma_s(z) would extrapolate the excess beyond the data.
+
+    excess = 'grows' is that last extrapolation, f_Ha sigma_s(z) at every z: the
+    SENSITIVITY test of App. D and Sec. VII B, never the baseline."""
+    assert excess in ('frozen', 'grows'), excess
+    s = sigma_MUV_of(th, z) / 2.5
+    if excess == 'grows':
+        return th['f_Ha'] * s
+    s_f = sigma_MUV_of(th, _z_scatter(z, freeze_z)) / 2.5
+    return np.sqrt(s**2 + (th['f_Ha']**2 - 1.) * s_f**2)
 
 def _x_dust(th, logsfr, z, freeze_z='data'):
     """The PRE-FLOOR dust argument. Needed separately from A_Ha because the
@@ -249,7 +280,7 @@ def make_logL_of(th, rr, freeze_z='data'):
     return logL_of
 
 
-def sigma_line_dex(th, line, rr, logsfr=1.0, z=5.3, freeze_z='data'):
+def sigma_line_dex(th, line, rr, logsfr=1.0, z=5.3, freeze_z='data', excess='frozen'):
     """Scatter in log10 L at fixed halo mass, in dex:
 
         sigma_ell^2 = (f_Ha p_eff sigma_MUV(z) / 2.5)^2
@@ -266,10 +297,8 @@ def sigma_line_dex(th, line, rr, logsfr=1.0, z=5.3, freeze_z='data'):
     x = _x_dust(th, logsfr, z, freeze_z)
     p_eff = _p_eff(th, line, rr, logsfr, x, z)
     rat = _att_ratio(th, line)
-    # the sigma_MUV term is frozen at the same redshift as the dust term (I18)
-    fz = _resolve_freeze(freeze_z)
-    z_s = np.asarray(z, dtype=float) if fz is None else np.minimum(np.asarray(z, dtype=float), fz)
-    sfr_term = th['f_Ha'] * p_eff * sigma_MUV_of(th, z_s) / 2.5
+    # f_Ha sigma_s(z) as fitted; above the Halpha data only the excess is held
+    sfr_term = p_eff * _sfr_scatter_dex(th, z, freeze_z, excess)
     dust_term = 0.4 * rat * mz.sd_A_trunc(x, th['sigma_A'])
     return np.sqrt(sfr_term**2 + dust_term**2 + _sigma_int(line, rr)**2)
 
@@ -277,31 +306,31 @@ def sigma_line_dex(th, line, rr, logsfr=1.0, z=5.3, freeze_z='data'):
 def sigma_LMh_dex_of_z(th, line, rr, logsfr=1.0, freeze_z='data'):
     """A CALLABLE z -> sigma_line_dex(z) [dex], for oLIMpus Line_Parameters.
 
-    oLIMpus took the scatter of ln L at fixed halo mass as a SINGLE number per
-    line, applied at every redshift. Ours is not constant: sigma_MUV(z) grows
+    Used only as the comparison in S1 (a scatter fixed at one SFR against the
+    per-halo one); the forecast uses sigma_LMh_dex_of_zsfr. Native oLIMpus takes
+    the scatter of ln L at fixed halo mass as a SINGLE number per line, applied at
+    every redshift. Ours is not constant: sigma_MUV(z) grows
     with redshift while the dust term SHRINKS wherever r_dust < 0, up to the dust
     freeze. The two compete, so the redshift dependence is not monotonic and not
     the same for every line.
 
-    logsfr stays a FIXED evaluation point, and that is an approximation rather
-    than an oversight: the scatter also depends on SFR through p_eff and the dust
-    switch, and oLIMpus carries no mass-dependent scatter, so that part cannot be
-    propagated. It must be stated in the forecast paper rather than hidden.
+    logsfr is a FIXED evaluation point, so the SFR dependence of the scatter
+    (through p_eff and the dust switch) is not propagated here.
     """
     def f(z):
         return sigma_line_dex(th, line, rr, logsfr=logsfr, z=z,
                               freeze_z=freeze_z)
     return f
 
-def sigma_LMh_dex_of_zsfr(th, line, rr, freeze_z='data'):
+def sigma_LMh_dex_of_zsfr(th, line, rr, freeze_z='data', excess='frozen'):
     """A CALLABLE (z, log10 SFR) -> sigma_line_dex [dex], for oLIMpus
     Line_Parameters.sigma_LMh_dex_of_zsfr: the scatter of each halo at its own
-    SFR, i.e. exactly the scatter the likelihood constrains (P8.1)."""
+    SFR, i.e. exactly the scatter the likelihood constrains."""
     def f(z, logsfr):
-        return sigma_line_dex(th, line, rr, logsfr=logsfr, z=z, freeze_z=freeze_z)
+        return sigma_line_dex(th, line, rr, logsfr=logsfr, z=z, freeze_z=freeze_z, excess=excess)
     return f
 
-def cov_ln_pair(th, l1, l2, rr, logsfr=1.0, z=5.3, freeze_z='data'):
+def cov_ln_pair(th, l1, l2, rr, logsfr=1.0, z=5.3, freeze_z='data', excess='frozen'):
     """Covariance of ln L between two lines, for the cross-spectrum.
 
     Three sources correlate them: the shared star-formation stochasticity, the
@@ -315,10 +344,10 @@ def cov_ln_pair(th, l1, l2, rr, logsfr=1.0, z=5.3, freeze_z='data'):
     """
     x = _x_dust(th, logsfr, z, freeze_z)
     ln10 = np.log(10.)
-    sfr_term = 1.
-    for L in (l1, l2):
-        sfr_term = sfr_term * (th['f_Ha'] * _p_eff(th, L, rr, logsfr, x, z)
-                               * sigma_MUV_of(th, z) / 2.5)
+    # fully correlated SFR term: p_eff(l1) p_eff(l2) times the SAME
+    # f_Ha-amplified SFR variance as sigma_line_dex, so the diagonal matches it
+    sfr_term = (_p_eff(th, l1, rr, logsfr, x, z) * _p_eff(th, l2, rr, logsfr, x, z)
+                * _sfr_scatter_dex(th, z, freeze_z, excess)**2)
     r1, r2 = _att_ratio(th, l1), _att_ratio(th, l2)
     dust_term = 0.16 * r1 * r2 * mz.sd_A_trunc(x, th['sigma_A'])**2
     oxy = {'OIII', 'OIII5007', 'OII'}

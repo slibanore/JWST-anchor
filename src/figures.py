@@ -200,7 +200,7 @@ def run_style(flags, i=0, by_sector=True):
     return col, ls
 
 # Named roles, so no figure hardcodes a matplotlib 'C0'/'C3' -- those resolve to
-# the DEFAULT cycle, not this palette, and silently reintroduce the old colours.
+# the DEFAULT cycle, not this palette.
 C_FIT, C_PRED = PALETTE[0], PALETTE[1]      # fitted vs predicted / out-of-sample
 C_DATA, C_REF = '0.15', '0.45'              # measurements; literature reference
 
@@ -369,10 +369,9 @@ def sigma_keys(run, row=None):
     key would evaluate one model with the other one's parameter -- so every
     consumer needs them, and this is the ONE place that reads them.
 
-    Chains written before 2026-08-26 carry no 'sigma_z_model' key. Those runs
-    are necessarily the broken form, so it is selected EXPLICITLY rather than
-    left to the class default, which is now 'acc': an old chain must be read
-    under the form it was actually fitted with, not under the new one.
+    A manifest without a 'sigma_z_model' key predates the 'acc' form, so the
+    broken form is selected EXPLICITLY rather than left to the class default
+    ('acc'): a chain is read under the form it was fitted with.
 
     Returns only the keys the selected model uses. A theta built from this is
     complete for forecast.sigma_MUV_of and carries nothing meaningless.
@@ -422,10 +421,9 @@ def astro_at_z(run, z, row=None):
     g = (lambda n: float(row[run.cols[n]]) if (row is not None and n in run.cols)
          else (run.pinned[n] if n in run.pinned else run.med(n)))
     # WHICH MODEL. A property of the RUN, from its manifest, never of the
-    # code that reads it. Chains written before 2026-08-26 carry no
-    # 'sigma_z_model' key; for those the presence of sigma_break is asserted
-    # and 'broken' selected explicitly, so an old chain is interpreted under
-    # the form it was actually fitted with rather than under the new default.
+    # code that reads it. A manifest without a 'sigma_z_model' key predates
+    # the 'acc' form; for it the presence of sigma_break is asserted and
+    # 'broken' selected explicitly.
     # WHICH MODEL, and its parameters: one rule, in sigma_keys() above.
     sk = sigma_keys(run, row)
     # ONE implementation of sigma_MUV(z): mz.sigma_MUV_of_z, which applies the
@@ -537,8 +535,8 @@ _BETA = None
 def AUV(z, MUV, dustz=False):
     """Overzier+11 undusting, identical to the UVLF likelihood.
 
-    dustz=False reproduces the legacy behaviour (no correction above the beta
-    tabulation's z = 8 endpoint). dustz=True sets beta(z>8) = beta(z=8) -- see the AUV docstring in
+    dustz=False applies no correction above the beta tabulation's z = 8
+    endpoint. dustz=True sets beta(z>8) = beta(z=8) -- see the AUV docstring in
     the likelihood modules. Both the endpoint and the rate are read from the
     data file, so this cannot drift from what the MCMC used.
     """
@@ -626,11 +624,9 @@ def uvlf_data(era, dustz):
     above it, with dustz=False the correction is set to zero there. Every caller
     must pass the flag of the run whose data it is preparing.
 
-    A default of False silently prepared the JWST rows with no dust correction
-    while every fitted run used dustz=True, shifting M_UV by up to 0.75 mag at
-    the bright end. Below z = 8 the two agree exactly, so the HST rows were
-    unaffected and the error was invisible in four of the five figures that use
-    this function.
+    No default: every fitted run uses dustz=True, and preparing the JWST rows
+    without the correction would shift M_UV by up to 0.75 mag at the bright end
+    (below z = 8 the two agree exactly, so the HST rows would hide the error).
     """
     h, Om = cosmo().h(), cosmo().Omega_m()
     if era == 'hst':
@@ -655,7 +651,7 @@ def uvlf_data(era, dustz):
     # lensed points with error bars smaller than the likelihood used.
     _lens = np.isin(a[:, 7].astype(int), C.LENSED_IDS['UVLF_JWST_ST_Z21'])
     _floor = np.where(_lens, C.MIN_ERROR_LENSED, C.MIN_ERROR)
-    for k in (6, 8):               # sigma_plus, sigma_minus (P2.9): each side floored
+    for k in (6, 8):               # sigma_plus, sigma_minus: each side floored
         a[:, k] = np.maximum(_floor * a[:, 5], a[:, k])
     for i in range(len(a)):
         z, M, wdt = a[i, 0], a[i, 3], a[i, 4]
@@ -682,7 +678,7 @@ def half_data():
     a = np.loadtxt(f'{C.DATA_DIR}/HaLF.txt')
     floor = np.where(np.isin(a[:, 7].astype(int), C.LENSED_IDS['HaLF_JWST_Z21']),
                      C.MIN_ERROR_LENSED, C.MIN_ERROR)
-    for k in (6, 8):               # sigma_plus, sigma_minus (P2.9): each side floored
+    for k in (6, 8):               # sigma_plus, sigma_minus: each side floored
         a[:, k] = np.maximum(floor * a[:, 5], a[:, k])
     for i in range(len(a)):
         z, z1, z2 = a[i, 0], a[i, 1], a[i, 2]
@@ -724,7 +720,6 @@ def phi_half(run, z1, z2, Lc, dL, row=None, sig_extra=0.):
     """sig_extra [dex]: an Halpha scatter independent of the UV, added in
     quadrature inside the convolution. Zero reproduces the fitted model."""
     zk, wv = gl_nodes(z1, z2, cosmo().h(), cosmo().Omega_m())
-    lp = line_pars(run, row)
     m = 0.
     for z, wz in zip(zk, wv):
         a = astro_at_z(run, z, row)
@@ -980,8 +975,6 @@ def sigma_OIII(run, z, logsfr, rr, row=None):
     above the switch-on, 0.584 sigma_A at it, tending to zero below. It is NOT a
     half-normal, which would give 0.603 sigma_A independent of x.
     """
-    lp = line_pars(run, row)
-    a = astro_at_z(run, z, row)
     # ONE implementation of the effective slope and the scatter, in
     # src/forecast.py. freeze_z=None because the figures show the model as
     # fitted; the forecast freezes the dust redshift trend.
@@ -1044,8 +1037,7 @@ def fig_uvlf(runs, out=None, n_draw=60, which='all', ncol=None, band=True,
 
     SIZED FOR THE PAGE, NOT FOR THE SCREEN. The figure is built at the width it
     will be printed at -- `width` inches, 3.4 being a PRD single column -- so a
-    7 pt label is 7 pt on paper. The previous version was 9.9 in wide and had to
-    be scaled down by 2.9x to fit a column, which took 9 pt text to 3 pt.
+    7 pt label is 7 pt on paper.
     Everything that carries a size derives from `fs`.
 
     HST and Donnan SHARE a panel where their redshifts coincide (z = 9, 10).
@@ -1054,18 +1046,16 @@ def fig_uvlf(runs, out=None, n_draw=60, which='all', ncol=None, band=True,
     model rather than against EACH OTHER -- and their disagreement at z = 10 is
     the point. Marker shape AND fill distinguish the source: a filled dark
     circle for the JWST-era blank field (Donnan+24), an open grey square for
-    HST, a filled diamond for the lensed sets. Shape alone was not enough at
-    this size.
+    HST, a filled diamond for the lensed sets (shape alone is not enough at
+    this size).
 
     SOLID = the dataset was in that run's likelihood, DASHED = it was not, so
     the curve is a prediction. ONLY the lensed sets can be unfitted, so in the
     'unlensed' panel set every curve is solid and the distinction never
-    appears. It used to appear there anyway: the HST panels pass dataset id 2
-    as a sentinel telling phi_uvlf to evaluate at z_eff instead of averaging
-    over a window, and _fitted read that same 2 as "Bouwens+22, lensed, not in
-    this likelihood" -- so all five HST panels were drawn dashed although the
-    HST rows are fitted through UVLF_HST_zle8_ST_Z21. The sentinel and the
-    provenance are now separate variables.
+    appears. The HST panels pass dataset id 2 as a sentinel telling phi_uvlf
+    to evaluate at z_eff instead of averaging over a window; that sentinel and
+    the provenance read by _fitted are separate variables, so it is never taken
+    for "Bouwens+22, lensed, not in this likelihood".
 
     which  'all'       every panel: 9 blank-field + 3 lensed
            'unlensed'  blank field only -> 5 HST + 4 Donnan = a 3x3 grid
@@ -1184,7 +1174,7 @@ def fig_uvlf(runs, out=None, n_draw=60, which='all', ncol=None, band=True,
                 ax.fill_between(Mg, lo, hi, color=r.color, alpha=0.30, lw=0)
             ax.plot(Mg, np.median(cur, axis=0), color=r.color, lw=PAPER['lw'],
                     ls='--' if pred else '-')
-        # E is (2, N): [sigma_minus, sigma_plus] (P2.9); symmetric for HST
+        # E is (2, N): [sigma_minus, sigma_plus]; symmetric for HST
         for X, Y, E, _dMa, _zr, key in layers:
             ax.errorbar(X, Y, yerr=E, ls='None', zorder=5, color=MK[key]['mec'],
                         elinewidth=PAPER['err_w'], capsize=0., **MK[key])
@@ -1260,8 +1250,7 @@ def fig_uvlf(runs, out=None, n_draw=60, which='all', ncol=None, band=True,
     Y = Y[Y > 0]
     xlim = xlim or (X.max() + 0.4, X.min() - 0.4)
     # HALF A DECADE of pad, not a tenth: with hspace = 0 a tick label sitting
-    # on the axis limit lands on the label of the panel below it, which is why
-    # the previous version dropped its outermost decades by hand.
+    # on the axis limit lands on the label of the panel below it.
     ylim = ylim or (10**(np.floor(np.log10(Y.min())) - 0.5),
                     10**(np.ceil(np.log10(Y.max())) + 0.5))
     axes[0].set(xlim=xlim, ylim=ylim)
@@ -1446,11 +1435,8 @@ def fig_half(runs, out=None, n_draw=60, ncol=2, band=True, width=None, fs=None,
                         continue
                     used.append(dset)
                     d = rows[(z1, z2, dset, ze)]
-                    # PER ROW. Taking ha[s, 4][0] applies the first row's width
-                    # to the whole dataset, and MAGNIF at z = 4.5 runs 1.0,
-                    # 0.5, 0.5, 0.5 -- so three of its four points were being
-                    # compared against a model smoothed over four times their
-                    # actual bin.
+                    # PER ROW: bin widths differ within a dataset (MAGNIF at
+                    # z = 4.5 runs 1.0, 0.5, 0.5, 0.5).
                     for Lc, dLi, Yi, Sp, Sm in zip(d[:, 3], d[:, 4], d[:, 5], d[:, 6], d[:, 8]):
                         mod = phi_half(r, z1, z2, Lc, float(dLi), _row)
                         c2 += mz.barlow_chi2(float(mod), Yi, Sp, Sm)
@@ -1795,8 +1781,7 @@ def fig_xi_ion(runs, zs=(5., 7., 9.), out=None, n_draw=120, xi_obs=(25.4, 25.8),
 
     ax.axhspan(*xi_obs, color='0.85', zorder=0)
     # axes-x, data-y: no dependence on xlim, which at this point is still the
-    # default (0, 1) because xscale='log' has not been set yet. The old version
-    # placed this text at x = ax.get_xlim()[0] * 2 = 0, off a log axis.
+    # default (0, 1) because xscale='log' has not been set yet.
     ax.text(0.02, np.mean(xi_obs), r'measured $\xi_{\rm ion}$', fontsize=8,
             va='center', ha='left', color='0.3',
             transform=ax.get_yaxis_transform())
@@ -1994,10 +1979,8 @@ def fig_covariance(run, params=None, out=None, ratios=False, width=None, fs=None
     ratios    append the [OIII]/[OII] calibration (notebook 05). It is fitted
               SEPARATELY, so its cross-correlation with the MCMC parameters is
               zero BY CONSTRUCTION -- drawn hatched and left without numbers.
-              Columns are selected BY NAME from the draws-file header: the
-              previous version took the first six columns and labelled them
-              a0 a1 a2 b0 b1 b2, but the file order is a0 a1 a2 aq b0 b1 b2, so
-              three labels were wrong and b2 was dropped.
+              Columns are selected BY NAME from the draws-file header (the file
+              order is a0 a1 a2 aq b0 b1 b2).
     """
     width, fs = width or PAPER['col_w'], fs or PAPER['fs']
     from matplotlib.patches import Rectangle
@@ -2344,9 +2327,6 @@ def fig_sigma_A_natt(runs, out=None):
     visible whether the posterior sits inside the range attenuation curves are
     known to take.
     """
-    # mz.LAM_RATIO, i.e. config.LAM['Ha'] / config.LAM['Hb'] -- the same
-    # ratio the decrement likelihood uses. It was re-forked here as a local.
-    LAM = mz.LAM_RATIO
     sel = [r for r in runs if r.has('sigma_A') and r.has('n_att')]
     assert sel, 'no run samples both sigma_A and n_att'
     r = sel[0]
@@ -2427,7 +2407,9 @@ def fig_A_Ha(runs, zs=(4.5, 5.3, 6.3), out=None, n_draw=200):
         if z == zs[0]:
             ax.text(1.7, 2.6, 'Fu+25\nrange', fontsize=7, ha='center',
                     color=C_REF)
-        ax.plot(sg, 0.83 * (sg - 1.0) + 0.47, 'k--', lw=1.,
+        # dA_UV/dlogSFR at z = 5 for log SFR >= 0.9 (notebook P36), through the
+        # Covelo-Paz point
+        ax.plot(sg, 0.56 * (sg - 1.0) + 0.47, 'k--', lw=1.,
                 label=r'slope $= dA_{\rm UV}/d\log$SFR' if z == zs[0] else None)
         ax.set(xlabel=r'$\log_{10}$SFR $[M_\odot\,{\rm yr}^{-1}]$',
                title=f'$z={z:g}$', ylim=(-0.25, 3.0))
@@ -2626,8 +2608,8 @@ def tab_chi2(runs, tex=None, at='best'):
             if row is not None else (lambda n: r.med(n) if n in r.cols
                                      else float(r.pinned[n]))
         tsu = bool(r.flags['dec_tsujita'])
-        # manifests written before P4.5 have no tsu_nonpara: their runs used the
-        # parametric file, i.e. the flag's default
+        # a manifest without tsu_nonpara used the parametric file, i.e. the
+        # flag's default
         z, sfr, logD, sig = dec_data(tsu, bool(r.flags.get('tsu_nonpara', False)))
         A1, qd, sA, na = g('A1_dust'), g('q_dust'), g('sigma_A'), g('n_att')
         rd = g('r_dust') if r.has('r_dust') else 0.
@@ -2718,8 +2700,7 @@ def tab_derived(runs, logsfr=(0.5, 1.5)):
     implementation. The paper's Table of the scatter budget is this function's
     output at logsfr=(1.0,), so pass that when regenerating it.
     """
-    # Evaluated at this redshift throughout; it was a bare 5.3 buried in the
-    # loop below and is now named, because the paper quotes it.
+    # Evaluated at this redshift throughout; named, because the paper quotes it.
     Z_EVAL = 5.3
     f = f'{C.CHAIN_DIR}/R3R2/r3r2_posterior_draws.txt'
     # ASSERT, not a graceful skip: forecast._p_eff indexes rr for [OIII] and
@@ -2735,12 +2716,10 @@ def tab_derived(runs, logsfr=(0.5, 1.5)):
     for r in runs:
         if not r.has('A1_dust'):
             continue
-        lp = line_pars(r)
         th = th_of(r, Z_EVAL)
         for s_ in logsfr:
             xd = FC._x_dust(th, s_, Z_EVAL, freeze_z=None)
             A = max(0., float(xd))
-            sdA = sd_A_trunc(xd, lp['sigma_A'])
             for L in ('Ha', 'Hb', 'OIII', 'OII'):
                 # LOCAL slope of the ratio at this SFR. R3 carries a quadratic
                 # term, so its slope is a1 + 2 aq u and varies with SFR; R2 is

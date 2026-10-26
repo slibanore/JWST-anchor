@@ -40,9 +40,8 @@ from config import (ALPHA_ACCRETION, KAPPA_UV, MAG_ZP, KAPPA_HA_LOG,
                     SIGMA_ACC_INDEX, ACC_OMEGAS,
                     COSMO as Z21_COSMO_DEFAULTS)
 
-# Aliases kept because older code imports these names from this module.
+# Aliases read by src/forecast.py, the tests and notebook 00.
 R3R2_SFR_PIV, R3R2_Z_PIV = SFR_PIV_ZSFR, Z_PIV
-ZPIVOT_Z21 = SFE_Z_PIV
 KAPPA_FID_LOG = KAPPA_HA_LOG
 
 # ---------------- constants PINNED from the zeus21 source --------------------
@@ -59,8 +58,8 @@ RHOCRIT_Z21 = (3. * 100.**2     # inputs.py, verbatim: rhocrit/h^2, giving
 AST_Z21, aST_Z21, pST_Z21, dST_Z21 = 0.3222, 0.707, 0.3, 1.686
 DEPS_M      = 0.01              # cosmology.py: RELATIVE step for dsigma/dM
 
-# Mass grid starts at 1e7, not 1e8: the fduty cutoff Matom(z=7) ~ 1.2e8 Msun
-# sits at the old grid edge, which would truncate the faint-end integrand.
+# Mass grid starts at 1e7: the fduty cutoff Matom(z=7) ~ 1.2e8 Msun would sit at
+# a 1e8 edge and truncate the faint-end integrand.
 MH_DEFAULT = np.geomspace(1e7, 1e14, 1000)
 
 # A_Hb/A_Ha = LAM_RATIO**n_att, from the one wavelength table in config.
@@ -162,8 +161,8 @@ def fstar_z21(z, Mh, a, OmB_over_OmM):
 def Mhdot_z21(z, Mh, cosmo):
     """sfrd.py dMh_dt, accretion_model='exp': dMhdz = 0.79 M, then
     Mhdot = dMhdz * Hubinvyr(z) * (1+z) in Msun/yr. Cosmology-only and analytic,
-    so fully cacheable per z -- this is what retires GALLUMI's Q nuisance and
-    its per-step sigma pass."""
+    so fully cacheable per z: no need for GALLUMI's Q nuisance or its per-step
+    sigma pass."""
     return ALPHA_ACCRETION * Mh * (1. + z) * Hub_invyr_z21(z, cosmo)
 
 
@@ -316,7 +315,7 @@ def A_Ha(z, logsfr, A1, q, r, freeze_z=None):
 
     A1 is the attenuation at logSFR = 1, chosen to BE the quantity Covelo-Paz+25
     publish so an external anchor is a prior on a sampled parameter with no
-    conversion. q is in magnitudes per dex; comparable published values are 0.83
+    conversion. q is in magnitudes per dex; comparable values are 0.56 at z = 5
     (dA_UV/dlogSFR of the Overzier relation used to undust the UVLF) and ~0.7
     (Garn & Best 2010, in log M*).
 
@@ -401,8 +400,8 @@ def dlogD_dlogsfr(x, q, n, sigA, sigma_logsfr):
     A = max(0, X) bends at the switch-on: the slope is 0.4 (LAM_RATIO^n - 1) q
     above it and zero below. A galaxy whose logSFR is uncertain by sigma_logsfr
     straddles the bend, so the slope is weighted by P(X > 0), with X dispersed by
-    q sigma_logsfr in quadrature with sigma_A. Identical to BalmerDec_JWST_Z21
-    (P2.9). `x` is the PRE-floor argument."""
+    q sigma_logsfr in quadrature with sigma_A. Identical to BalmerDec_JWST_Z21.
+    `x` is the PRE-floor argument."""
     s_X = np.hypot(q * sigma_logsfr, sigA)
     frac = 0.5 * (1. + erf(np.asarray(x) / (s_X * np.sqrt(2.))))
     return 0.4 * (LAM_RATIO**n - 1.) * q * frac

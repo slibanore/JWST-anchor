@@ -36,17 +36,15 @@ except ImportError:
 
 
 def FIG_DIR_notebook(nb):
-    """Legacy shim. This module predates config.fig_dir(); kept so the notebooks
-    and setup() keep working without editing every call site."""
+    """Figure directory of a notebook: a thin wrapper of config.fig_dir, used by
+    setup()."""
     return fig_dir(str(nb))
 from classy import Class
 
 # ----------------------------------------------------------------------------------
 # GALLUMI-verbatim parameter definitions (start value, lower, upper, sigma, scale).
 # Start values = GALLUMI's published bestfit.
-# The boxes live in config.GALLUMI_PARS, where Mc_slope spans [-3, 3]. A comment
-# here previously claimed an upper bound of 6 from a prior widening that config
-# does not carry; the two disagreed and only the comment was ever read.
+# The boxes live in config.GALLUMI_PARS (Mc_slope spans [-3, 3]).
 # ----------------------------------------------------------------------------------
 # START VALUES COME FROM config.COSMO. write_param_file emits the cosmology block
 # from THIS table, so a second copy of the numbers here would be the cosmology
@@ -245,7 +243,7 @@ def slice_covmat(src, dst, keep):
 
 
 # ==================================================================================
-# 3. Chain-column bookkeeping (replaces hardcoded column indices)
+# 3. Chain-column bookkeeping (columns by name, never by hardcoded index)
 # ==================================================================================
 def chain_columns(param_file):
     """{name: column} + {name: scale} from the param file itself.
@@ -738,7 +736,7 @@ def mp_report(pattern, param_file, strict=0.01, edge_frac=EDGE_FRAC_REPORT,
             B = np.average((np.array(mus) - np.average(mus, weights=ws))**2, weights=ws)
             R1[n] = (W + B) / W - 1.
     else:
-        print(f'single chain matched -- R-1 unavailable (needs >= 2)')
+        print('single chain matched -- R-1 unavailable (needs >= 2)')
 
     # ---- per-parameter table ----
     rows, flags = {}, {}
