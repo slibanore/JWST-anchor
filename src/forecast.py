@@ -50,9 +50,26 @@ z_uvlf_max = C.z_uvlf_max
 
 def A_Ha(th, logsfr, z, freeze_z='data'):
     """Attenuation in magnitudes, floored at zero, frozen in z above the data.
-    Thin wrapper over model.A_Ha so the freeze is visible at the call site."""
+    Thin wrapper over model.A_Ha so the freeze is visible at the call site.
+    A run with the law TIED to A_UV (th['aha_tie'], paper App. C) has no A1, q,
+    r: its law is model.tied_A_Ha, frozen above the data the same way."""
+    if th.get('aha_tie'):
+        return mz.tied_A_Ha(_z_frozen(z, freeze_z), logsfr, th['aha_tie'])[0]
     return mz.A_Ha(z, logsfr, th['A1_dust'], th['q_dust'], th['r_dust'],
                    freeze_z=_resolve_freeze(freeze_z))
+
+
+def _z_frozen(z, freeze_z):
+    """z held at the freeze point of _resolve_freeze, for the tied law."""
+    fz = _resolve_freeze(freeze_z)
+    return np.asarray(z, dtype=float) if fz is None else np.minimum(np.asarray(z, dtype=float), fz)
+
+
+def _q_local(th, logsfr, z, freeze_z):
+    """dA_Ha/dlogSFR: q for the fitted law, the local slope for the tied one."""
+    if th.get('aha_tie'):
+        return mz.tied_A_Ha(_z_frozen(z, freeze_z), logsfr, th['aha_tie'])[1]
+    return th['q_dust']
 
 
 def sigma_MUV_of(th, z):
@@ -100,7 +117,7 @@ def _att_ratio(th, line):
     return C.att_ratio(line, th['n_att'])
 
 
-def _p_eff(th, line, rr, logsfr, x_dust, z):
+def _p_eff(th, line, rr, logsfr, x_dust, z, freeze_z='data'):
     """d log10 L_line / d log10 SFR, the FULL derivative of the mean relation:
 
         p_eff = p_Ha + (local slope of log R_line) - 0.4 q r_ell 1[A > 0]
@@ -157,9 +174,10 @@ def _p_eff(th, line, rr, logsfr, x_dust, z):
     # 0.0058 at z = 9, but a discontinuous mean luminosity is wrong.
     # the SFR scatter itself follows the UV at every z (paper App. D), so
     # the dispersion of X uses sigma_MUV(z), not a frozen value
-    s_X = np.hypot(th['q_dust'] * sigma_MUV_of(th, z) / 2.5, th['sigma_A'])
+    q = _q_local(th, logsfr, z, freeze_z)       # q, or the tied law's local slope
+    s_X = np.hypot(q * sigma_MUV_of(th, z) / 2.5, th['sigma_A'])
     frac = 0.5 * (1. + erf(x_dust / (s_X * np.sqrt(2.))))
-    return th['p_Ha'] + add - 0.4 * th['q_dust'] * rat * frac
+    return th['p_Ha'] + add - 0.4 * q * rat * frac
 
 
 
@@ -225,7 +243,9 @@ def _sfr_scatter_dex(th, z, freeze_z, excess='frozen'):
 def _x_dust(th, logsfr, z, freeze_z='data'):
     """The PRE-FLOOR dust argument. Needed separately from A_Ha because the
     truncated scatter and the p_eff indicator both depend on the sign of X, not
-    on max(0, X)."""
+    on max(0, X). The tied law is >= 0 everywhere: it is its own argument."""
+    if th.get('aha_tie'):
+        return A_Ha(th, logsfr, z, freeze_z)
     fz = _resolve_freeze(freeze_z)
     z_d = (np.asarray(z, dtype=float) if fz is None
            else np.minimum(np.asarray(z, dtype=float), fz))
@@ -295,7 +315,7 @@ def sigma_line_dex(th, line, rr, logsfr=1.0, z=5.3, freeze_z='data', excess='fro
     redshift-dependent sigma_LMh on its own grid.
     """
     x = _x_dust(th, logsfr, z, freeze_z)
-    p_eff = _p_eff(th, line, rr, logsfr, x, z)
+    p_eff = _p_eff(th, line, rr, logsfr, x, z, freeze_z)
     rat = _att_ratio(th, line)
     # f_Ha sigma_s(z) as fitted; above the Halpha data only the excess is held
     sfr_term = p_eff * _sfr_scatter_dex(th, z, freeze_z, excess)
@@ -346,7 +366,7 @@ def cov_ln_pair(th, l1, l2, rr, logsfr=1.0, z=5.3, freeze_z='data', excess='froz
     ln10 = np.log(10.)
     # fully correlated SFR term: p_eff(l1) p_eff(l2) times the SAME
     # f_Ha-amplified SFR variance as sigma_line_dex, so the diagonal matches it
-    sfr_term = (_p_eff(th, l1, rr, logsfr, x, z) * _p_eff(th, l2, rr, logsfr, x, z)
+    sfr_term = (_p_eff(th, l1, rr, logsfr, x, z, freeze_z) * _p_eff(th, l2, rr, logsfr, x, z, freeze_z)
                 * _sfr_scatter_dex(th, z, freeze_z, excess)**2)
     r1, r2 = _att_ratio(th, l1), _att_ratio(th, l2)
     dust_term = 0.16 * r1 * r2 * mz.sd_A_trunc(x, th['sigma_A'])**2

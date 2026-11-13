@@ -447,8 +447,12 @@ def astro_at_z(run, z, row=None):
 def line_pars(run, row=None):
     g = (lambda n: float(row[run.cols[n]]) if (row is not None and n in run.cols)
          else (run.pinned[n] if n in run.pinned else run.med(n)))
+    # A_Ha TIED to A_UV (Flags.aha_tie): no A1, q, r. .get(): a manifest that
+    # predates the flag was fitted with the free law.
+    tie = run.flags.get('aha_tie', '')
     return dict(dkappa=g('dkappa'), p_Ha=g('p_Ha'), f_Ha=g('f_Ha'),
-                A1=g('A1_dust'), q=g('q_dust'), sigma_A=g('sigma_A'),
+                A1=None if tie else g('A1_dust'), q=None if tie else g('q_dust'),
+                sigma_A=g('sigma_A'), aha_tie=tie,
                 r=g('r_dust') if run.has('r_dust') else 0.,
                 beta1=g('beta1') if run.has('beta1') else 0.,
                 # config.NATT_PRIOR[0], never a literal. Reached only by a
@@ -478,7 +482,7 @@ def th_of(run, z, row=None):
     # the identity for either model.
     return dict(sigma_z_model='broken',
                 dkappa=lp['dkappa'], p_Ha=lp['p_Ha'], f_Ha=lp['f_Ha'],
-                A1_dust=lp['A1'], q_dust=lp['q'], r_dust=lp['r'],
+                A1_dust=lp['A1'], q_dust=lp['q'], r_dust=lp['r'], aha_tie=lp['aha_tie'],
                 sigma_A=lp['sigma_A'], beta1=lp['beta1'], n_att=lp['n_att'],
                 sigma_MUV=a['sigma_MUV'], dsigma_MUV_dz=0.0, sigma_break=0.0)
 
@@ -537,8 +541,10 @@ def AUV(z, MUV, dustz=False):
 
     dustz=False applies no correction above the beta tabulation's z = 8
     endpoint. dustz=True sets beta(z>8) = beta(z=8) -- see the AUV docstring in
-    the likelihood modules. Both the endpoint and the rate are read from the
-    data file, so this cannot drift from what the MCMC used.
+    the likelihood modules. dustz='cullen' is a run with Flags.dust_cullen: the
+    Cullen+24 slopes at z >= 9, linear in z between z = 8 and 9. Both the
+    endpoint and the rate are read from the data file, so this cannot drift from
+    what the MCMC used.
     """
     global _BETA
     if _BETA is None:
@@ -561,7 +567,13 @@ def AUV(z, MUV, dustz=False):
     if z > zmax:
         if not dustz:
             return 0.0
-        beta = float(_beta(zmax)) 
+        beta = float(_beta(zmax))
+        if dustz == 'cullen':
+            # identical to the likelihood modules' use_dust_cullen branch
+            beta_c = (np.interp(z, (9.0, 10.4, 11.6), (-2.19, -2.45, -2.64))
+                      - 0.15 * (MUV + 19.0))
+            w = min(1.0, (z - zmax) / (9.0 - zmax))
+            beta = (1.0 - w) * beta + w * beta_c
     else:
         beta = float(_beta(z))
     # IDENTICAL to the three UVLF likelihood modules, down to the naming of
@@ -608,7 +620,11 @@ def _dustz_of(runs):
     recorded flag must fail, not default.
     """
     rs = runs if isinstance(runs, (list, tuple)) else [runs]
-    dz = {bool(r.flags['dustz']) for r in rs}
+    # 'cullen' for a run with Flags.dust_cullen, which AUV reads as dustz=True
+    # plus the Cullen+24 slopes above z = 8. .get() HERE, unlike dustz: a run
+    # whose manifest predates the flag was fitted without it.
+    dz = {('cullen' if r.flags.get('dust_cullen', False) else bool(r.flags['dustz']))
+          for r in rs}
     assert len(dz) == 1, (
         f'runs disagree on dustz {dz}: prepare the data per run, as the model '
         'curves already are')
@@ -2524,7 +2540,9 @@ def tab_chi2(runs, tex=None, at='best'):
     # the Halpha block needs the line sector; the UV block needs the backbone.
     # Both are asked of the RUN rather than of its flags, because a pinned
     # parameter is available to the model even though it was never sampled.
-    HA_PARS = ('dkappa', 'p_Ha', 'f_Ha', 'A1_dust', 'q_dust', 'sigma_A')
+    HA_PARS = ('dkappa', 'p_Ha', 'f_Ha', 'sigma_A')
+    # ... plus a dust law: A1 and q, or the law tied to A_UV
+    _dust = lambda r: (r.has('A1_dust') and r.has('q_dust')) or bool(r.flags.get('aha_tie', ''))
     UV_PARS = ('alphastar', 'betastar', 'log10_epsstar', 'dlog10epsstardz',
                'log10_Mc', 'sigma_MUV')
     out, keys = {}, []
@@ -2564,7 +2582,7 @@ def tab_chi2(runs, tex=None, at='best'):
                                         q[5], q[6], q[8]) for q in jw[s])
                 rec[_key(f'{DSET_UV[dset]} z={ze:g}')] = (float(c2), pred,
                                                           int(s.sum()))
-        if all(r.has(p) for p in HA_PARS):
+        if all(r.has(p) for p in HA_PARS) and _dust(r):
             for z1, z2, dset, ze in sorted({(x[1], x[2], int(x[7]), x[0])
                                             for x in ha}):
                 s = (ha[:, 1] == z1) & (ha[:, 2] == z2) & (ha[:, 7] == dset)
@@ -2601,8 +2619,9 @@ def tab_chi2(runs, tex=None, at='best'):
     # -0.5 sum(log 2 pi var), because var depends on the sampled parameters. Its
     # -lnL is negative and is not chi2/2. The chi2 has to be built here.
     for r in runs:
-        if not r.has('A1_dust'):
+        if not _dust(r):
             continue                       # no dust sector, no decrement
+        tie = r.flags.get('aha_tie', '')
         row = r.best() if at == 'best' else None
         g = (lambda n: float(row[r.cols[n]]) if n in r.cols else float(r.pinned[n])) \
             if row is not None else (lambda n: r.med(n) if n in r.cols
@@ -2611,14 +2630,20 @@ def tab_chi2(runs, tex=None, at='best'):
         # a manifest without tsu_nonpara used the parametric file, i.e. the
         # flag's default
         z, sfr, logD, sig = dec_data(tsu, bool(r.flags.get('tsu_nonpara', False)))
-        A1, qd, sA, na = g('A1_dust'), g('q_dust'), g('sigma_A'), g('n_att')
-        rd = g('r_dust') if r.has('r_dust') else 0.
+        sA, na = g('sigma_A'), g('n_att')
         b1 = g('beta1') if r.has('beta1') else 0.
-        # model.logD_model takes the pivots and the Case B value from config
-        # itself -- 7 arguments, not the module's 10. A convention test pins the
-        # two implementations together.
-        logD_m = mz.logD_model(z, sfr, A1, qd, rd, b1, na)
-        x = A1 + qd * (sfr - C.LOGSFR_PIV_DUST) + rd * (z - C.Z_PIV)
+        if tie:
+            # the tied law: per-galaxy A_Ha and its local slope (BalmerDec module)
+            x, qd = mz.tied_A_Ha(z, sfr, tie)
+            logD_m = mz.logD_model_tied(z, sfr, tie, b1, na)
+        else:
+            A1, qd = g('A1_dust'), g('q_dust')
+            rd = g('r_dust') if r.has('r_dust') else 0.
+            # model.logD_model takes the pivots and the Case B value from config
+            # itself -- 7 arguments, not the module's 10. A convention test pins the
+            # two implementations together.
+            logD_m = mz.logD_model(z, sfr, A1, qd, rd, b1, na)
+            x = A1 + qd * (sfr - C.LOGSFR_PIV_DUST) + rd * (z - C.Z_PIV)
         var = (sig**2 + mz.sigma_logD_int(x, sA, na)**2
                +  mz.sigma_logD_sfr(x, qd, na, sA, C.SIGMA_LOGSFR_DEC)**2)
         c2 = float(np.sum((logD - logD_m)**2 / var))

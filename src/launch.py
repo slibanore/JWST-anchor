@@ -83,6 +83,11 @@ def config_constants(name: str) -> dict:
                  aha_prior_logsfr=C.A_HA_PRIOR_LOGSFR,
                  dkappa_prior_mean=C.DKAPPA_PRIOR[0],
                  dkappa_prior_sigma=C.DKAPPA_PRIOR[1])
+    if name in ('HaLF_JWST_Z21', 'BalmerDec_JWST_Z21'):
+        # the A_Ha tie (Flags.aha_tie) converts a galaxy's SFR into its UV
+        # magnitude and A_UV, so the decrement module needs these two as well
+        d.update(kappaUV=C.KAPPA_UV, mag_zp=C.MAG_ZP,
+                 aha_tie_k1600=C.K_1600_CALZETTI)
     if name == 'BalmerDec_JWST_Z21':
         d.update(salpeter_shift=C.CHABRIER_TO_SALPETER,
                  logsfr_piv_dust=C.LOGSFR_PIV_DUST, z_piv=C.Z_PIV,
@@ -172,10 +177,18 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
         if name.startswith('UVLF'):
             if not flags.gallumi:
                 _set_attr(C.MP_LIK, name, 'use_dustz', flags.dustz)
+                _set_attr(C.MP_LIK, name, 'use_dust_cullen', flags.dust_cullen)
         if name in ids:
             _set_attr(C.MP_LIK, name, 'dataset_ids', ids[name])
         if name in ('HaLF_JWST_Z21', 'BalmerDec_JWST_Z21'):
             _set_attr(C.MP_LIK, name, 'use_rdust', flags.rdust)
+            # A_Ha tied to A_UV: (E_s/E_g, k(Ha)) of the chosen convention.
+            # Written in every run, as zeros when the law is fitted, so the
+            # module never reads a value left by a previous configuration.
+            _es, _kha = C.AHA_TIE[flags.aha_tie] if flags.aha_tie else (0., 0.)
+            _set_attr(C.MP_LIK, name, 'use_aha_tie', bool(flags.aha_tie))
+            _set_attr(C.MP_LIK, name, 'aha_tie_es', _es)
+            _set_attr(C.MP_LIK, name, 'aha_tie_kha', _kha)
         if name == 'BalmerDec_JWST_Z21':
             _set_attr(C.MP_LIK, name, 'use_beta1', flags.b1)
             # Per-row published errors. The combined Sandles+Tsujita input

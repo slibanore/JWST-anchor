@@ -92,6 +92,13 @@ class UVLF_HST_zle8_ST_Z21(Likelihood):
         use_dustz = False leaves the data uncorrected above it, which makes the
         treatment discontinuous where the JWST-era bins are; use_dustz = True
         sets beta(z > 8) = beta(z = 8).
+
+        use_dust_cullen = True (needs use_dustz) uses the JWST slopes instead:
+        at z >= 9, beta = beta_19(z) - 0.15 (MUV + 19), Cullen+24 Table 5:
+        beta(MUV = -19) = -2.19, -2.45, -2.64 for 7.5-10, 10-11, 11-12, placed
+        at z = 9.0, 10.4, 11.6 (the last two the bin medians of their Table 3),
+        linear in z between and held outside; linear in z between beta(z = 8)
+        and that at z = 9.
         """
         if z < 2.5:
             return 0.0
@@ -99,6 +106,11 @@ class UVLF_HST_zle8_ST_Z21(Likelihood):
             if not self.use_dustz:
                 return 0.0
             beta = self.betaAverage(self.zmax_beta, MUV)
+            if self.use_dust_cullen:
+                beta_c = (np.interp(z, (9.0, 10.4, 11.6), (-2.19, -2.45, -2.64))
+                          - 0.15 * (MUV + 19.0))
+                w = min(1.0, (z - self.zmax_beta) / (9.0 - self.zmax_beta))
+                beta = (1.0 - w) * beta + w * beta_c
         else:
             beta = self.betaAverage(z, MUV)
         sigmabeta = 0.34

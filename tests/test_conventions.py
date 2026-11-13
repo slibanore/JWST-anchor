@@ -105,7 +105,8 @@ def test_likelihood_data_constants_match_config():
             'aha_prior_sigma': C.A_HA_PRIOR[1],
             'aha_prior_z': C.A_HA_PRIOR_Z,
             'aha_prior_logsfr': C.A_HA_PRIOR_LOGSFR,
-            'dkappa_prior_sigma': C.DKAPPA_PRIOR[1]}
+            'dkappa_prior_sigma': C.DKAPPA_PRIOR[1],
+            'aha_tie_k1600': C.K_1600_CALZETTI}
     seen = {}
     for name in os.listdir(root):
         f = os.path.join(root, name, f'{name}.data')
@@ -587,6 +588,7 @@ def test_install_writes_every_switch_each_module_reads():
         'logSFR_of_Mh_vec', 'sigma_MUV_of_z', 'first_integrand',
         'betaAverage', 'rcomoving', 'integrator', 'AP_effect', 'dVdz',
         '_build', 'loglkl', 'need_cosmo_arguments', 'data_file',
+        'A_tie', 'dA_tie',          # the tied A_Ha per decrement galaxy
     }
     written = {}
     saved = (L._set_attr, L.shutil.copytree, L.shutil.copy, L.os.makedirs)
@@ -606,7 +608,8 @@ def test_install_writes_every_switch_each_module_reads():
     # is not there. copytree is stubbed, so a missing module is harmless.
     try:
 
-        cases = [C.Flags(sector='halpha')]
+        cases = [C.Flags(sector='halpha'), C.Flags(sector='halpha', aha_tie='C00'),
+                 C.Flags(sector='uvlf', dsig=True, dustz=True, dust_cullen=True)]
         for _m in C.SIGMA_Z_MODELS:
             _b = 8. if _m == 'broken' else 0.
             cases += [C.Flags(sector='joint', dsig=True,
@@ -943,6 +946,7 @@ def test_halpha_tag_records_which_backbone_it_is_pinned_to():
     SRC = {'uvlf_nolensUV_dsigacc_dustz':    'dsigacc',
            'uvlf_nolensUV_dsigB8_dustz':     'dsigB8',
            'uvlf_nolensUV_dsigacc0.5_dustz': 'dsigacc0.5',
+           'uvlf_nolensUV_dsigacc_dustz_dustC': 'dsigacc',   # same growth, other dust
            'uvlf_nolensUV_dustz':            None}
     tags = {bb: C.make_tag(_dc.replace(C.BASELINE_HALPHA, backbone_from=bb))
             for bb in SRC}
@@ -1508,7 +1512,9 @@ def test_halpha_switch_is_smooth_and_matches_forecast():
     assert 'np.where(x_dust > 0.' not in lik, 'the hard switch survives in the likelihood'
     fc = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                            'src', 'forecast.py')).read()
-    assert "s_X = np.hypot(th['q_dust'] * sigma_MUV_of(th, z) / 2.5, th['sigma_A'])" in fc
+    # q is th['q_dust'] for the fitted law, the local slope for the tied one (_q_local)
+    assert "s_X = np.hypot(q * sigma_MUV_of(th, z) / 2.5, th['sigma_A'])" in fc
+    assert "q = _q_local(th, logsfr, z, freeze_z)" in fc
     assert 'frac = 0.5 * (1. + erf(x_dust / (s_X * np.sqrt(2.))))' in fc
 
 def test_half_logl_max_flag():
@@ -1549,3 +1555,162 @@ if __name__ == '__main__':
         fn()
         print('PASS', fn.__name__)
     print(f'\n{len(fns)} convention tests passed')
+
+
+
+def test_dust_cullen_flag():
+    """dust_cullen (the Cullen+24 beta above z = 8) is the baseline: on by default,
+    recorded in the tag, inherited by a pinned Halpha run from its source's tag.
+    It is normalised OFF without dustz (no correction above z = 8 at all) and
+    without the JWST UV LF (HST alone = what was known before JWST)."""
+    assert C.BASELINE_UVLF.dust_cullen and C.BASELINE_JOINT.dust_cullen
+    assert C.BASELINE_HALPHA.dust_cullen, 'the Halpha baseline must pin the Cullen backbone'
+    f = C.Flags(sector='uvlf', dustz=True)
+    assert f.dust_cullen and 'dustC' in C.make_tag(f).split('_')
+    assert not C.Flags(sector='uvlf', dustz=False).dust_cullen
+    hst = C.Flags(sector='uvlf', dustz=True, jwst_uvlf=False)
+    assert not hst.dust_cullen and 'dustC' not in C.make_tag(hst).split('_')
+    assert not C.Flags(sector='uvlf', dustz=True, jwst_uvlf=False, dust_cullen=True).dust_cullen
+    assert not C.Flags(sector='uvlf', dustz=True, dust_cullen=False).dust_cullen
+    h = C.Flags(sector='halpha', backbone_from=C.make_tag(f))
+    assert h.dustz and h.dust_cullen
+    hb = C.Flags(sector='halpha', backbone_from='uvlf_nolensUV_dsigacc_dustz')
+    assert not hb.dust_cullen
+    # the Halpha tag names the backbone's dust: Cullen- and Bouwens-pinned runs
+    # must not share a tag (nor a chain directory)
+    assert 'dustC' in C.make_tag(h).split('_') and 'dustC' not in C.make_tag(hb).split('_')
+    assert 'dustC' in C.make_tag(C.BASELINE_HALPHA).split('_')
+
+
+def _uvlf_auv(path, cls, **attrs):
+    """A UVLF module's AUV method, with betaAverage, bound to a stand-in object
+    carrying `attrs` -- without importing MontePython."""
+    import ast as _ast
+    import textwrap
+    src = open(path).read()
+    meth = []
+    for node in _ast.parse(src).body:
+        if isinstance(node, _ast.ClassDef) and node.name == cls:
+            for n in node.body:
+                if isinstance(n, _ast.FunctionDef) and n.name in ('betaAverage', 'AUV'):
+                    seg = _ast.get_source_segment(src, n, padded=True)
+                    meth.append(textwrap.indent(textwrap.dedent(seg), '    '))
+    assert len(meth) == 2, f'{path}: AUV or betaAverage missing'
+    ns = {'np': np}
+    exec('class _M:\n' + '\n'.join(meth), ns)
+    m = ns['_M']()
+    m.__dict__.update(attrs)
+    return m.AUV
+
+
+def _beta_tables():
+    bp = os.path.join(C.MP_DIR, 'data', 'UVLF', 'Beta_parameters.txt')
+    if not os.path.exists(bp):
+        return None
+    from scipy.interpolate import PchipInterpolator
+    b = np.loadtxt(bp, unpack=True)
+    return PchipInterpolator(b[0], b[1]), PchipInterpolator(b[0], b[2]), float(b[0][-1])
+
+
+def _figures_auv():
+    from scipy.interpolate import PchipInterpolator
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return _fn_from_source(os.path.join(repo, 'src', 'figures.py'), 'AUV',
+                           extra={'C': C, '_BETA': None,
+                                  'PchipInterpolator': PchipInterpolator})
+
+
+def test_cullen_undusting_is_one_relation():
+    """The dust_cullen branch of A_UV is the same in the three UVLF modules and in
+    figures.AUV(dustz='cullen'), for every dustz setting. At z >= 9 it is the
+    Cullen+24 Table 5 relation, held above its last node, and it joins beta(z = 8)
+    and the Cullen value at z = 9 continuously."""
+    root, tab = _lik_root(), _beta_tables()
+    if not os.path.isdir(root) or tab is None:
+        return
+    bi, dbi, zmax = tab
+    fig = _figures_auv()
+    zs = (4.0, 7.0, 8.0, 8.5, 9.0, 10.0, 11.5, 12.5, 13.5)
+    Ms = (-22.0, -20.0, -19.2, -18.0, -16.0)
+    for name in ('UVLF_HST_ST_Z21', 'UVLF_HST_zle8_ST_Z21', 'UVLF_JWST_ST_Z21'):
+        for dz in (False, True, 'cullen'):
+            mod = _uvlf_auv(os.path.join(root, name, '__init__.py'), name,
+                            betainterp=bi, dbetadMUVinterp=dbi, zmax_beta=zmax,
+                            use_dustz=bool(dz), use_dust_cullen=(dz == 'cullen'))
+            for z in zs:
+                for M in Ms:
+                    assert abs(mod(z, M) - fig(z, M, dz)) < 1e-12, (name, dz, z, M)
+    zero = 4.54 + 0.2 * np.log(10) * (2.07**2) * (0.34**2)
+    for M in Ms:
+        # Cullen+24 Table 5 at its nodes, and halfway between the first two
+        for z, b19 in ((9.0, -2.19), (9.7, -2.32), (10.4, -2.45), (11.6, -2.64)):
+            bc = b19 - 0.15 * (M + 19.0)
+            assert abs(fig(z, M, 'cullen') - max(0., zero + 2.07 * bc)) < 1e-12, (z, M)
+        assert abs(fig(13.5, M, 'cullen') - fig(11.6, M, 'cullen')) < 1e-12
+        assert abs(fig(zmax + 1e-9, M, 'cullen') - fig(zmax, M, True)) < 1e-6
+        assert abs(fig(9.0 - 1e-9, M, 'cullen') - fig(9.0, M, 'cullen')) < 1e-6
+
+
+def test_aha_tie():
+    """aha_tie: A_Ha TIED to A_UV (paper App. C). Flags, tag, parameter vector and
+    the A1 anchor; and the tied law, which must be the same in both Halpha
+    modules and equal k(Ha)/k(1600) A_UV/(E_s/E_g) at the observed M_UV."""
+    for conv, (es, kha) in C.AHA_TIE.items():
+        f = C.Flags(sector='halpha', aha_tie=conv, aha_prior=True, rdust=False)
+        assert not f.aha_prior and f.rdust, 'irrelevant flags not normalised'
+        assert f'tie{conv}' in C.make_tag(f).split('_')
+        v = C.varying(f)
+        assert not set(C.TIED_DUST_PARS) & set(v) and 'sigma_A' in v
+        for m in ('HaLF_JWST_Z21', 'BalmerDec_JWST_Z21'):
+            assert not set(C.TIED_DUST_PARS) & set(C.use_nuisance(f, m))
+    assert C.Flags(sector='uvlf', aha_tie='C00').aha_tie == ''
+    try:
+        C.Flags(sector='halpha', aha_tie='SMC')
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError('an unknown tie convention was accepted')
+    root, tab = _lik_root(), _beta_tables()
+    if not os.path.isdir(root) or tab is None:
+        return
+    bi, dbi, _ = tab
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    fs = [_fn_from_source(os.path.join(root, m, '__init__.py'), 'tied_A_Ha_table')
+          for m in ('HaLF_JWST_Z21', 'BalmerDec_JWST_Z21')]
+    # the copy in src/model.py, which the figures and the forecast evaluate
+    fs.append(_fn_from_source(os.path.join(repo, 'src', 'model.py'), 'tied_A_Ha_table'))
+    fig = _figures_auv()
+    for es, kha in C.AHA_TIE.values():
+        for z in (4.5, 5.3, 6.2):
+            s1, A1, d1 = fs[0](z, bi, dbi, C.MAG_ZP, C.KAPPA_UV, kha, C.K_1600_CALZETTI, es)
+            for f in fs[1:]:
+                s2, A2, d2 = f(z, bi, dbi, C.MAG_ZP, C.KAPPA_UV, kha, C.K_1600_CALZETTI, es)
+                assert np.allclose(s1, s2) and np.allclose(A1, A2) and np.allclose(d1, d2)
+            assert np.all(np.diff(s1) > 0) and np.all(A1 >= 0.) and np.all(d1 >= -1e-12)
+            for M in (-22.0, -20.0, -18.0):
+                Au = fig(z, M, True)
+                s = np.log10(C.KAPPA_UV) + (C.MAG_ZP - (M - Au)) / 2.5
+                want = kha / (C.K_1600_CALZETTI * es) * Au
+                assert abs(np.interp(s, s1, A1) - want) < 2e-3, (es, z, M)
+
+
+def test_forecast_uses_the_tied_law():
+    """With th['aha_tie'] set, forecast.A_Ha and the pre-floor argument are the
+    tied law of model.tied_A_Ha, and the slope that replaces q is its local slope;
+    without it, the fitted law, unchanged."""
+    if _beta_tables() is None:
+        return
+    import src.forecast as FC
+    s = np.linspace(-1., 2.5, 8)
+    for conv in C.AHA_TIE:
+        th = dict(aha_tie=conv)
+        A, dA = mz.tied_A_Ha(5.0, s, conv)
+        assert np.allclose(FC.A_Ha(th, s, 5.0, None), A)
+        assert np.allclose(FC._x_dust(th, s, 5.0, None), A)
+        assert np.allclose(FC._q_local(th, s, 5.0, None), dA)
+        # frozen above the Halpha data, like the fitted r term
+        zf = C.z_dust_max() + 1.5
+        assert np.allclose(FC.A_Ha(th, s, zf, 'data'), mz.tied_A_Ha(C.z_dust_max(), s, conv)[0])
+    th = dict(A1_dust=0.16, q_dust=0.7, r_dust=-0.16)
+    assert np.allclose(FC.A_Ha(th, s, 5.0, None), mz.A_Ha(5.0, s, 0.16, 0.7, -0.16))
+    assert FC._q_local(th, s, 5.0, None) == 0.7

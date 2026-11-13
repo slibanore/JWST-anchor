@@ -26,6 +26,7 @@ UVLF_JWST_ST_Z21.lensed_ids = [2, 3]
 UVLF_JWST_ST_Z21.dataset_ids = [1, 2, 3]
 
 UVLF_JWST_ST_Z21.use_dustz = False
+UVLF_JWST_ST_Z21.use_dust_cullen = False
 UVLF_JWST_ST_Z21.use_mcz = False
 UVLF_JWST_ST_Z21.use_dsigma_MUV_dz = False
 UVLF_JWST_ST_Z21.sigma_break = 0.0

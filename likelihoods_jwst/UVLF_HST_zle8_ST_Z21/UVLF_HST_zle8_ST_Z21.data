@@ -23,6 +23,7 @@ UVLF_HST_zle8_ST_Z21.minError = 0.20
 # if True, above z = 8 undust with beta(z>8) = beta(z=8); if False, no
 # correction there (the beta tabulation ends at z = 8).
 UVLF_HST_zle8_ST_Z21.use_dustz = False
+UVLF_HST_zle8_ST_Z21.use_dust_cullen = False
 UVLF_HST_zle8_ST_Z21.use_mcz = False
 UVLF_HST_zle8_ST_Z21.use_dsigma_MUV_dz = False
 

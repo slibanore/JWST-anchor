@@ -38,7 +38,9 @@ from config import (ALPHA_ACCRETION, KAPPA_UV, MAG_ZP, KAPPA_HA_LOG,
                     R3R2_ZRANGE, R3R2_SFRRANGE, CLASS_ARGS, SIGMA_MUV_FLOOR,
                     LOGSFR_PIV_DUST, LAM, att_ratio,
                     SIGMA_ACC_INDEX, ACC_OMEGAS,
-                    COSMO as Z21_COSMO_DEFAULTS)
+                    COSMO as Z21_COSMO_DEFAULTS,
+                    AHA_TIE, K_1600_CALZETTI, MP_DIR)
+from scipy.interpolate import PchipInterpolator
 
 # Aliases read by src/forecast.py, the tests and notebook 00.
 R3R2_SFR_PIV, R3R2_Z_PIV = SFR_PIV_ZSFR, Z_PIV
@@ -299,6 +301,70 @@ def acc_ratio(z, z_ref=Z_PIV, omegas=ACC_OMEGAS):
     E = lambda x: np.sqrt(Om * (1. + x)**3 + Or * (1. + x)**4 + OL)
     return ((1. + np.asarray(z, dtype=float)) * E(np.asarray(z, dtype=float))
             / ((1. + z_ref) * E(z_ref)))
+
+
+def tied_A_Ha_table(z, betainterp, dbetainterp, mag_zp, kappaUV, k_ha, k_1600, es_eg):
+    """A_Ha TIED to the UV dust correction (Flags.aha_tie, paper App. C), on a
+    grid of log10 SFR at redshift z:
+
+        A_Ha = k(Ha) / k(1600) * A_UV(z, MUV_obs) / (E_s/E_g),
+
+    with A_UV the Overzier relation at the Bouwens+14 beta(z, MUV_obs) -- the
+    expression the UVLF modules undust the data with -- and MUV_obs the observed
+    magnitude of a galaxy of that SFR, from MUV_int = MUV_obs - A_UV(MUV_obs) and
+    MUV_int = mag_zp - 2.5 log10(SFR / kappaUV). Returns (logSFR, A_Ha,
+    dA_Ha/dlogSFR), increasing in logSFR, for np.interp. A_Ha >= 0 everywhere,
+    so there is no pre-floor argument: the tied law is its own mean.
+    """
+    MUV = np.linspace(-26., -12., 561)                 # OBSERVED magnitudes
+    bi, dbi = float(betainterp(z)), float(dbetainterp(z))
+    beta = np.where(MUV < -19.5, dbi * (MUV + 19.5) + bi,
+                    (bi + 2.33) * np.exp((dbi * (MUV + 19.5)) / (bi + 2.33)) - 2.33)
+    sigmabeta = 0.34
+    A_UV = np.maximum(0.0, 4.54 + 0.2 * np.log(10) * (2.07**2) * (sigmabeta**2)
+                      + 2.07 * beta)
+    logsfr = np.log10(kappaUV) + (mag_zp - (MUV - A_UV)) / 2.5
+    A_tie = k_ha / (k_1600 * es_eg) * A_UV
+    return logsfr[::-1], A_tie[::-1], np.gradient(A_tie[::-1], logsfr[::-1])
+
+
+# Tables of the tied law, one per (z, convention): they depend on nothing sampled.
+_TIE = {}
+
+
+def tied_A_Ha(z, logsfr, conv):
+    """A_Ha and its LOCAL slope dA_Ha/dlogSFR for the law TIED to A_UV
+    (config.Flags.aha_tie = conv), at any (z, logSFR), broadcast together.
+
+    The same tabulation as the Halpha likelihood modules (tied_A_Ha_table above,
+    whose text a convention test pins to theirs), read from the same Bouwens+14
+    table as figures.AUV. The tie is defined inside that table only, so z is held
+    at its z = 8 end above it; callers that freeze the dust above the Halpha data
+    (forecast.py, freeze_z='data') never reach it."""
+    zb, sb = np.broadcast_arrays(np.asarray(z, dtype=float), np.asarray(logsfr, dtype=float))
+    A, dA = np.empty(zb.shape), np.empty(zb.shape)
+    for zz in np.unique(zb):
+        key = (float(zz), conv)
+        if key not in _TIE:
+            b = np.loadtxt(f'{MP_DIR}/data/UVLF/Beta_parameters.txt', unpack=True)
+            es, kha = AHA_TIE[conv]
+            _TIE[key] = tied_A_Ha_table(min(float(zz), float(b[0][-1])),
+                                        PchipInterpolator(b[0], b[1]),
+                                        PchipInterpolator(b[0], b[2]),
+                                        MAG_ZP, KAPPA_UV, kha, K_1600_CALZETTI, es)
+        s_t, A_t, dA_t = _TIE[key]
+        m = zb == zz
+        A[m] = np.interp(sb[m], s_t, A_t)
+        dA[m] = np.interp(sb[m], s_t, dA_t)
+    return A, dA
+
+
+def logD_model_tied(z, logsfr, conv, b1, n):
+    """logD_model for the tied law: the same intrinsic decrement, with A_Ha from
+    tied_A_Ha instead of A1, q, r."""
+    fac = LAM_RATIO**n - 1.
+    return (np.log10(CASE_B_DECREMENT + b1 * (z - Z_PIV))
+            + 0.4 * tied_A_Ha(z, logsfr, conv)[0] * fac)
 
 
 def A_Ha(z, logsfr, A1, q, r, freeze_z=None):

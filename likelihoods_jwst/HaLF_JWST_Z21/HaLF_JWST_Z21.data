@@ -63,3 +63,10 @@ HaLF_JWST_Z21.sigma_z_model = 'acc'
 HaLF_JWST_Z21.sigma_acc_index = 1.0
 HaLF_JWST_Z21.z_sigma_freeze = 12.5
 HaLF_JWST_Z21.acc_omegas = (0.3099, 9.1e-05, 0.69001)
+
+# A_Ha tied to A_UV (Flags.aha_tie): (E_s/E_g, k(Ha)) of the convention, zero
+# when the law is fitted, and k(1600 A) = config.K_1600_CALZETTI.
+HaLF_JWST_Z21.use_aha_tie = False
+HaLF_JWST_Z21.aha_tie_es = 0.0
+HaLF_JWST_Z21.aha_tie_kha = 0.0
+HaLF_JWST_Z21.aha_tie_k1600 = 9.97

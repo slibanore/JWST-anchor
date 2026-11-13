@@ -249,6 +249,20 @@ A_HA_PRIOR = (0.47, 0.30)          # (mean, sigma) in magnitudes
 A_HA_PRIOR_Z = 5.0                 # = Z_PIV
 A_HA_PRIOR_LOGSFR = 1.0            # = LOGSFR_PIV_DUST
 
+# A_Ha TIED to the UV dust correction, a test of the fitted dust law (paper
+# App. C, Flags.aha_tie):
+#     A_Ha = k(Ha) / k(1600) * A_UV(z, M_UV,obs) / (E_s/E_g),
+# with A_UV the Overzier relation at the Bouwens+14 beta that undusts the UVLF.
+# Each convention is a CONSISTENT pair (E_s/E_g, k(Ha)), never mixed:
+#   'C00'  Calzetti+00: stellar continuum with the Calzetti curve, nebular lines
+#          with the Galactic one -- k(Ha) = 2.535, the Cardelli row of the table
+#          above, the curve behind NATT_FIXED -- and E_s = 0.44 E_g.
+#   'eq'   equal reddening with the Calzetti curve for both, k(Ha) = 3.326: the
+#          convention of Bouwens+16 and Llerena+25.
+# k(1600 A) = 9.97 is the Calzetti+00 curve.
+AHA_TIE = {'C00': (0.44, 2.535), 'eq': (1.0, 3.326)}
+K_1600_CALZETTI = 9.97
+
 # Floor on sigma_MUV(z), matching the likelihood modules' sigma_MUV_floor.
 SIGMA_MUV_FLOOR = 0.05
 
@@ -373,6 +387,25 @@ class Flags:
     #   data are undusted below z = 8 and not above it while the model predicts
     #   intrinsic M_UV throughout -- a discontinuity landing on the JWST-era
     #   bins. dustz = True sets beta(z>8) = beta(z=8).
+    dust_cullen: bool = True   # z > 8 undusting with the JWST beta of Cullen+24
+    #   ON by default: the Paper I baseline. Normalised to False without dustz
+    #   (no correction above z = 8 at all) and without the JWST UV LF: an
+    #   HST-alone run stands for what was known BEFORE JWST, beta included.
+    #   At z >= 9, beta = beta_19(z) - 0.15 (M_UV + 19), Cullen+24
+    #   (MNRAS 531, 997) Table 5: beta(M_UV = -19) = -2.19, -2.45, -2.64 in their
+    #   7.5-10, 10-11 and 11-12 bins, placed at z = 9.0, 10.4 and 11.6 (the last
+    #   two the bin medians of their Table 3; 9.0 is where the Cullen relation is
+    #   taken to start), linear in z between and held outside. Linear in z
+    #   between Bouwens+14 at z = 8 and Cullen at z = 9; the two agree there,
+    #   beta(-19) = -2.19. NOT their Eq. (1): fitted at 9 <= z <= 12, it is
+    #   steepest at its lower edge and gives beta = -1.93 at z = 9, half a
+    #   magnitude MORE dust than Bouwens+14 at z = 8 and their own binned value.
+    #   A function of z and M_UV only, so it applies to EVERY dataset at a given
+    #   z, HST z = 9-10 included. Tag token 'dustC'.
+    aha_tie: str = ''          # '' fits A_Ha; 'C00' or 'eq' TIES it to A_UV
+    #   (see AHA_TIE). A test of the fitted dust law (paper App. C): A1_dust,
+    #   q_dust and r_dust leave the vector, the A1 anchor goes with them, and
+    #   sigma_A stays as the scatter about the tied law. Tag token 'tie<conv>'.
     rdust: bool = True         # r_dust: redshift trend of A_Ha
     b1: bool = True            # beta1: redshift trend of the intrinsic decrement
     jwst_uvlf: bool = True     # include the JWST-era UVLF
@@ -432,6 +465,7 @@ class Flags:
 
     def __post_init__(self):
         assert self.sector in ('uvlf', 'halpha', 'joint'), self.sector
+        assert self.aha_tie in ('',) + tuple(AHA_TIE), self.aha_tie
         assert self.half_logl_max <= LOGL_MAX, (
             f'half_logl_max = {self.half_logl_max} > LOGL_MAX = {LOGL_MAX}: the rows '
             'above LOGL_MAX are not in HaLF.txt, so the cut cannot be raised here')
@@ -445,7 +479,7 @@ class Flags:
                          lens_half=True, rdust=True, b1=True, decrement=True,
                          dec_tsujita=False, fix_pHa=False, fix_natt=False,
                          fix_backbone=True, backbone_from='uvlf',
-                         half_logl_max=LOGL_MAX)
+                         half_logl_max=LOGL_MAX, aha_tie='')
         if not self.decrement:
             force['dec_tsujita'] = False
         if not (self.decrement and self.dec_tsujita) or self.sector == 'uvlf':
@@ -471,12 +505,16 @@ class Flags:
                 'parameter: use_nuisance would name one varying() does not '
                 'declare, and install() refuses that')
             force['dustz'] = False   # install() does not write use_dustz here
+            force['dust_cullen'] = False
 
         if not self.jwst_uvlf:
             # The lensed UV LF rows live ONLY in the JWST-era file, so without it
             # lens_uvlf selects nothing. Normalised to FALSE, not True, so the
             # token is always present and every tag follows one grammar.
             force['lens_uvlf'] = False
+            # HST alone = what was known before JWST: the Bouwens+14 beta held
+            # at z = 8, not the JWST slopes
+            force['dust_cullen'] = False
         if self.sector == 'halpha':               # no UVLF data in this run
             force.update(lens_uvlf=True, jwst_uvlf=True, hst_uvlf=True,
                          sigma_break=0.0)
@@ -490,10 +528,15 @@ class Flags:
             # uses: no file IO, no dependence on definition order, and it cannot
             # go stale because the tag IS the run's identity.
             force['dustz'] = 'dustz' in self.backbone_from.split('_')
+            force['dust_cullen'] = 'dustC' in self.backbone_from.split('_')
             if self.fix_backbone:
                 force.update(dsig=False, mcz=False)
         if self.sector == 'joint':
             force.update(fix_backbone=True, backbone_from='uvlf')
+        if self.aha_tie and self.sector != 'uvlf':
+            # the tied law has no A1_dust and no r_dust: the A1 anchor and the
+            # r_dust switch cannot affect the run
+            force.update(aha_prior=False, rdust=True)
         for k, v in force.items():
             if getattr(self, k) != v:
                 object.__setattr__(self, k, v)    # frozen dataclass
@@ -506,6 +549,11 @@ class Flags:
                          ('sigma_z_model', 'acc')):
                 if getattr(self, k) != v:
                     object.__setattr__(self, k, v)
+        # dust_cullen replaces beta ABOVE z = 8, where dustz = False applies no
+        # correction at all: normalised against the EFFECTIVE dustz (a pinned
+        # Halpha run inherits both from its source's tag, above)
+        if not self.dustz and self.dust_cullen:
+            object.__setattr__(self, 'dust_cullen', False)
 
 
 def growth_token(f: Flags) -> list:
@@ -534,6 +582,10 @@ def make_tag(f: Flags) -> str:
     parts = [f.sector]
     if f.sector == 'halpha':
         parts += growth_token(f)          # which backbone it is pinned to
+        # ... and the UV dust correction of that backbone, inherited from the
+        # source's tag: without it, Halpha runs pinned to the Cullen+24 and to
+        # the Bouwens+14 backbone would share a tag
+        parts += ['dustC'] if f.dust_cullen else []
     if f.sector in ('uvlf', 'joint'):
         parts += ['hstonly'] if not f.jwst_uvlf else []
         parts += ['zle8'] if f.hst_zle8 else []
@@ -543,8 +595,10 @@ def make_tag(f: Flags) -> str:
         parts += growth_token(f)
         parts += ['mcz'] if f.mcz else []
         parts += ['dustz'] if f.dustz else []
+        parts += ['dustC'] if f.dust_cullen else []
     if f.sector in ('halpha', 'joint'):
         parts += ['aha'] if f.aha_prior else []
+        parts += [f'tie{f.aha_tie}'] if f.aha_tie else []
         parts += ['dkprior'] if f.dkappa_prior else []
         parts += [] if f.lens_half else ['nolensHa']
         parts += [] if f.rdust else ['nordust']
@@ -757,6 +811,10 @@ LIK_NUISANCE = {
 }
 
 
+# The parameters of the fitted A_Ha law, absent when it is tied to A_UV.
+TIED_DUST_PARS = ('A1_dust', 'q_dust', 'r_dust')
+
+
 def use_nuisance(f: Flags, name: str) -> list:
     """use_nuisance for one module under one configuration: switchable
     parameters appear only when their flag is on."""
@@ -777,6 +835,8 @@ def use_nuisance(f: Flags, name: str) -> list:
         nu.append('r_dust')
     if f.b1 and name == 'BalmerDec_JWST_Z21':
         nu.append('beta1')
+    if f.aha_tie:                       # the tied law has no A1, q, r
+        nu = [p for p in nu if p not in TIED_DUST_PARS]
     return sorted(set(nu))
 
 
@@ -803,7 +863,8 @@ def varying(f: Flags) -> dict:
     if f.sector in ('halpha', 'joint'):
         p.update({k: v for k, v in HA_PARS.items()
                   if not (k == 'r_dust' and not f.rdust)
-                  and not (k == 'p_Ha' and f.fix_pHa)})
+                  and not (k == 'p_Ha' and f.fix_pHa)
+                  and not (k in TIED_DUST_PARS and f.aha_tie)})
         if f.decrement or f.sector == 'joint':
             p.update({k: v for k, v in DEC_PARS.items()
                       if not (k == 'beta1' and not f.b1)

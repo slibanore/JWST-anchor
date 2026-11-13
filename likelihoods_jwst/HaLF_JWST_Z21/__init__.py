@@ -14,6 +14,7 @@ import os
 import numpy as np
 from scipy.special import erf
 from scipy.integrate import simpson
+from scipy.interpolate import PchipInterpolator
 from montepython.likelihood_class import Likelihood
 
 def A_Ha(z, logsfr, A1, q, r, logsfr_piv=1.0, z_piv=5.0):
@@ -51,6 +52,31 @@ def sd_A_trunc(x, sigma_A):
     p = np.exp(-0.5 * a * a) / np.sqrt(2. * np.pi)
     v = (a * a + 1.) * P + a * p - (a * P + p)**2
     return s * np.sqrt(np.maximum(v, 0.))
+
+
+def tied_A_Ha_table(z, betainterp, dbetainterp, mag_zp, kappaUV, k_ha, k_1600, es_eg):
+    """A_Ha TIED to the UV dust correction (Flags.aha_tie, paper App. C), on a
+    grid of log10 SFR at redshift z:
+
+        A_Ha = k(Ha) / k(1600) * A_UV(z, MUV_obs) / (E_s/E_g),
+
+    with A_UV the Overzier relation at the Bouwens+14 beta(z, MUV_obs) -- the
+    expression the UVLF modules undust the data with -- and MUV_obs the observed
+    magnitude of a galaxy of that SFR, from MUV_int = MUV_obs - A_UV(MUV_obs) and
+    MUV_int = mag_zp - 2.5 log10(SFR / kappaUV). Returns (logSFR, A_Ha,
+    dA_Ha/dlogSFR), increasing in logSFR, for np.interp. A_Ha >= 0 everywhere,
+    so there is no pre-floor argument: the tied law is its own mean.
+    """
+    MUV = np.linspace(-26., -12., 561)                 # OBSERVED magnitudes
+    bi, dbi = float(betainterp(z)), float(dbetainterp(z))
+    beta = np.where(MUV < -19.5, dbi * (MUV + 19.5) + bi,
+                    (bi + 2.33) * np.exp((dbi * (MUV + 19.5)) / (bi + 2.33)) - 2.33)
+    sigmabeta = 0.34
+    A_UV = np.maximum(0.0, 4.54 + 0.2 * np.log(10) * (2.07**2) * (sigmabeta**2)
+                      + 2.07 * beta)
+    logsfr = np.log10(kappaUV) + (mag_zp - (MUV - A_UV)) / 2.5
+    A_tie = k_ha / (k_1600 * es_eg) * A_UV
+    return logsfr[::-1], A_tie[::-1], np.gradient(A_tie[::-1], logsfr[::-1])
 
 
 def logLHa_logSFR(z, logsfr, A1, q, r, dkappa, pHa, kappa_log=41.10,
@@ -131,6 +157,20 @@ class HaLF_JWST_Z21(Likelihood):
 
         self.zbins = sorted({(r[1], r[2]) for r in self.raw0})
         self.Mhalos = np.geomspace(1e7, 1e14, 1000)
+
+        # A_Ha tied to A_UV (Flags.aha_tie): the Bouwens+14 beta table, as the
+        # UVLF modules load it. Inside the table only: every Halpha bin sits
+        # below its z = 8 end, so no extrapolation choice enters the tie.
+        assert not (self.use_aha_tie and self.use_aha_prior), (
+            'the A1_dust anchor has no A1_dust to act on when A_Ha is tied')
+        if self.use_aha_tie:
+            betadata = np.loadtxt(
+                data.path["data"] + "/UVLF/Beta_parameters.txt", unpack=True)
+            self.betainterp = PchipInterpolator(betadata[0], betadata[1])
+            self.dbetadMUVinterp = PchipInterpolator(betadata[0], betadata[2])
+            self.zmax_beta = float(betadata[0][-1])
+            assert self.raw0[:, 2].max() <= self.zmax_beta, 'Halpha data above the beta table'
+
         self._cosmo_key, self.C = None, None
 
     # ===== Zeus21-v2 backbone: verbatim duplication, certified by z21_step0B =====
@@ -256,6 +296,11 @@ class HaLF_JWST_Z21(Likelihood):
                         H=np.array([self.HMF(cosmo, data, z, m) for m in self.Mhalos]),
                         Mhdot=(self.alpha_accretion * self.Mhalos * (1. + z)
                                * self.Hub_invyr(cosmo, z)))
+        # the tied A_Ha depends on z only, so it is tabulated once per node
+        tie = ({z: tied_A_Ha_table(z, self.betainterp, self.dbetadMUVinterp,
+                                   self.mag_zp, self.kappaUV, self.aha_tie_kha,
+                                   self.aha_tie_k1600, self.aha_tie_es)
+                for z in node_tab} if self.use_aha_tie else None)
         raw = self.raw0.copy()
         for i in range(len(raw)):
             z, z1, z2 = raw[i, 0], raw[i, 1], raw[i, 2]
@@ -265,7 +310,7 @@ class HaLF_JWST_Z21(Likelihood):
                   / (rc(z2, h, Om)**3 - rc(z1, h, Om)**3))
             raw[i, [5, 6, 8]] *= Vr
             raw[i, 3] += 2. * np.log10(rc(z, h, Om) / rc(z, h0, Om0))
-        return dict(nodes=nodes, node_tab=node_tab, raw=raw)
+        return dict(nodes=nodes, node_tab=node_tab, raw=raw, tie=tie)
 
     def loglkl(self, cosmo, data):
         h, Om = cosmo.h(), cosmo.Omega_m()
@@ -279,8 +324,13 @@ class HaLF_JWST_Z21(Likelihood):
                        * data.mcmc_parameters[n]['scale'])
         dk, pHa, f_Ha = q('dkappa'), q('p_Ha'), q('f_Ha')
 
-        A1, qd, sigA = q('A1_dust'), q('q_dust'), q('sigma_A')
-        rd = q('r_dust') if self.use_rdust else 0.0   # A_Ha z-trend, switchable
+        sigA = q('sigma_A')
+        if self.use_aha_tie:
+            A1 = rd = None             # the tied law has no A1, r (not declared);
+            # qd becomes its LOCAL slope dA/dlogSFR, per node, below
+        else:
+            A1, qd = q('A1_dust'), q('q_dust')
+            rd = q('r_dust') if self.use_rdust else 0.0   # A_Ha z-trend, switchable
 
         # SFR-stochasticity scatter amplified by f_Ha. CONVENTION (FROZEN, and the
         # one every existing chain was sampled with): f_Ha multiplies the STANDARD
@@ -294,10 +344,20 @@ class HaLF_JWST_Z21(Likelihood):
         mu_of, sHa_of = {}, {}
         for z, tab in C['node_tab'].items():
             logsfr = self.logSFR_of_Mh_vec(cosmo, data, z, self.Mhalos, tab['Mhdot'])
-            mu_of[z] = (tab['H'],
-                        logLHa_logSFR(z, logsfr, A1, qd, rd, dk, pHa,
-                                      self.kappa_ha_log, self.logsfr_piv_ha,
-                                      self.logsfr_piv_dust, self.z_piv))
+            if self.use_aha_tie:
+                # A_Ha tied to A_UV: the mean law and its LOCAL slope dA/dlogSFR,
+                # which takes the place of q wherever the fitted law uses it below
+                s_t, A_t, dA_t = C['tie'][z]
+                A_tied = np.interp(logsfr, s_t, A_t)
+                qd = np.interp(logsfr, s_t, dA_t)
+                mu_of[z] = (tab['H'],
+                            self.kappa_ha_log + dk + self.logsfr_piv_ha
+                            + pHa * (logsfr - self.logsfr_piv_ha) - 0.4 * A_tied)
+            else:
+                mu_of[z] = (tab['H'],
+                            logLHa_logSFR(z, logsfr, A1, qd, rd, dk, pHa,
+                                          self.kappa_ha_log, self.logsfr_piv_ha,
+                                          self.logsfr_piv_dust, self.z_piv))
             sMUV = self.sigma_MUV_of_z(data, z)
 
             # SFR stochasticity propagates through the FULL derivative of the
@@ -311,8 +371,9 @@ class HaLF_JWST_Z21(Likelihood):
             # making those bins easier to populate by upscattering than the
             # model's own mean relation allows. Invisible until v7, because
             # every earlier run fitted A_Ha ~ 0 and the bend vanished.
-            x_dust = (A1 + qd * (logsfr - self.logsfr_piv_dust)
-                      + rd * (z - self.z_piv))
+            # (tied law: A_Ha >= 0 is its own pre-floor argument)
+            x_dust = (A_tied if self.use_aha_tie else
+                      A1 + qd * (logsfr - self.logsfr_piv_dust) + rd * (z - self.z_piv))
 
             # SMOOTH switch (P2.9, decision P1.3), identical to forecast._p_eff:
             # the bend 0.4 q is weighted by P(X > 0), the fraction of galaxies at

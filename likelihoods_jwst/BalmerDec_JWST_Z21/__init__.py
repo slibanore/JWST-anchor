@@ -28,6 +28,7 @@ the .data file, written at launch from config.py -- nothing here is hardcoded.
 import os
 import numpy as np
 from scipy.special import erf
+from scipy.interpolate import PchipInterpolator
 from montepython.likelihood_class import Likelihood
 
 LAM_RATIO = 6562.8 / 4861.35                # A_Hb/A_Ha = LAM_RATIO**n_att
@@ -60,6 +61,31 @@ def sd_A_trunc(x, sigma_A):
     p = np.exp(-0.5 * a * a) / np.sqrt(2. * np.pi)
     v = (a * a + 1.) * P + a * p - (a * P + p)**2
     return s * np.sqrt(np.maximum(v, 0.))
+
+
+def tied_A_Ha_table(z, betainterp, dbetainterp, mag_zp, kappaUV, k_ha, k_1600, es_eg):
+    """A_Ha TIED to the UV dust correction (Flags.aha_tie, paper App. C), on a
+    grid of log10 SFR at redshift z:
+
+        A_Ha = k(Ha) / k(1600) * A_UV(z, MUV_obs) / (E_s/E_g),
+
+    with A_UV the Overzier relation at the Bouwens+14 beta(z, MUV_obs) -- the
+    expression the UVLF modules undust the data with -- and MUV_obs the observed
+    magnitude of a galaxy of that SFR, from MUV_int = MUV_obs - A_UV(MUV_obs) and
+    MUV_int = mag_zp - 2.5 log10(SFR / kappaUV). Returns (logSFR, A_Ha,
+    dA_Ha/dlogSFR), increasing in logSFR, for np.interp. A_Ha >= 0 everywhere,
+    so there is no pre-floor argument: the tied law is its own mean.
+    """
+    MUV = np.linspace(-26., -12., 561)                 # OBSERVED magnitudes
+    bi, dbi = float(betainterp(z)), float(dbetainterp(z))
+    beta = np.where(MUV < -19.5, dbi * (MUV + 19.5) + bi,
+                    (bi + 2.33) * np.exp((dbi * (MUV + 19.5)) / (bi + 2.33)) - 2.33)
+    sigmabeta = 0.34
+    A_UV = np.maximum(0.0, 4.54 + 0.2 * np.log(10) * (2.07**2) * (sigmabeta**2)
+                      + 2.07 * beta)
+    logsfr = np.log10(kappaUV) + (mag_zp - (MUV - A_UV)) / 2.5
+    A_tie = k_ha / (k_1600 * es_eg) * A_UV
+    return logsfr[::-1], A_tie[::-1], np.gradient(A_tie[::-1], logsfr[::-1])
 
 
 def logD_model(z, logsfr, A1, q, r, b1, n, case_b=2.86,
@@ -125,21 +151,46 @@ class BalmerDec_JWST_Z21(Likelihood):
             assert np.all(row_sig >= 0.), 'negative per-row sigma in column 6'
             self.sig_logD = np.where(row_sig > 0., row_sig, self.sig_logD)
 
+        # A_Ha tied to A_UV (Flags.aha_tie): fixed per galaxy, since it depends
+        # only on the galaxy's z and SFR. Inside the Bouwens+14 beta table only.
+        if self.use_aha_tie:
+            betadata = np.loadtxt(
+                data.path["data"] + "/UVLF/Beta_parameters.txt", unpack=True)
+            self.betainterp = PchipInterpolator(betadata[0], betadata[1])
+            self.dbetadMUVinterp = PchipInterpolator(betadata[0], betadata[2])
+            self.zmax_beta = float(betadata[0][-1])
+            assert self.z.max() <= self.zmax_beta, 'decrement data above the beta table'
+            self.A_tie, self.dA_tie = np.zeros(len(self.z)), np.zeros(len(self.z))
+            for i in range(len(self.z)):
+                s_t, A_t, dA_t = tied_A_Ha_table(
+                    self.z[i], self.betainterp, self.dbetadMUVinterp, self.mag_zp,
+                    self.kappaUV, self.aha_tie_kha, self.aha_tie_k1600, self.aha_tie_es)
+                self.A_tie[i] = np.interp(self.logsfr[i], s_t, A_t)
+                self.dA_tie[i] = np.interp(self.logsfr[i], s_t, dA_t)
+
     def loglkl(self, cosmo, data):
         q = lambda n: (data.mcmc_parameters[n]['current']
                        * data.mcmc_parameters[n]['scale'])
-        A1, qd, sigA, natt = q('A1_dust'), q('q_dust'), q('sigma_A'), q('n_att')
+        sigA, natt = q('sigma_A'), q('n_att')
         # switchable z-trends: when a flag is off the parameter is absent from
         # the .param file and its term is exactly zero
-        rd = q('r_dust') if self.use_rdust else 0.0
         b1 = q('beta1') if self.use_beta1 else 0.0
 
-        logD_m = logD_model(self.z, self.logsfr, A1, qd, rd, b1, natt,
-                            self.case_b, self.logsfr_piv_dust, self.z_piv)
-        # pre-floor dust argument, per galaxy: the truncated scatter and the
-        # slope indicator both depend on its sign, not on max(0, x)
-        x_dust = (A1 + qd * (self.logsfr - self.logsfr_piv_dust)
-                  + rd * (self.z - self.z_piv))
+        if self.use_aha_tie:
+            # A_Ha tied to A_UV: per-galaxy law and LOCAL slope, from __init__.
+            # A_Ha >= 0 is its own pre-floor argument.
+            x_dust, qd = self.A_tie, self.dA_tie
+            logD_m = (np.log10(self.case_b + b1 * (self.z - self.z_piv))
+                      + 0.4 * x_dust * (LAM_RATIO**natt - 1.))
+        else:
+            A1, qd = q('A1_dust'), q('q_dust')
+            rd = q('r_dust') if self.use_rdust else 0.0
+            logD_m = logD_model(self.z, self.logsfr, A1, qd, rd, b1, natt,
+                                self.case_b, self.logsfr_piv_dust, self.z_piv)
+            # pre-floor dust argument, per galaxy: the truncated scatter and the
+            # slope indicator both depend on its sign, not on max(0, x)
+            x_dust = (A1 + qd * (self.logsfr - self.logsfr_piv_dust)
+                      + rd * (self.z - self.z_piv))
         var = (self.sig_logD**2
                + sigma_logD_int(x_dust, sigA, natt)**2
                + sigma_logD_sfr(x_dust, qd, natt, sigA, self.sigma_logsfr)**2)

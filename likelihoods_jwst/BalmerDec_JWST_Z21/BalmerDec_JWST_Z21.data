@@ -40,3 +40,13 @@ BalmerDec_JWST_Z21.use_beta1 = True
 # launch from config.Flags.dec_tsujita: the combined Sandles+Tsujita input
 # carries published errors, the Sandles-only input does not.
 BalmerDec_JWST_Z21.use_row_sigma = False
+
+# A_Ha tied to A_UV (Flags.aha_tie): (E_s/E_g, k(Ha)) of the convention, zero
+# when the law is fitted, and k(1600 A) = config.K_1600_CALZETTI. The UV
+# conversion constants MUST equal config.KAPPA_UV and config.MAG_ZP.
+BalmerDec_JWST_Z21.kappaUV = 1.31e-28
+BalmerDec_JWST_Z21.mag_zp = 51.63
+BalmerDec_JWST_Z21.use_aha_tie = False
+BalmerDec_JWST_Z21.aha_tie_es = 0.0
+BalmerDec_JWST_Z21.aha_tie_kha = 0.0
+BalmerDec_JWST_Z21.aha_tie_k1600 = 9.97
