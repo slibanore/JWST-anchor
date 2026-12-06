@@ -19,19 +19,19 @@ HaLF_JWST_Z21.Omega_m_ref = 0.3
 # Halpha conversion. MUST equal config.KAPPA_HA_LOG, config.LOGSFR_PIV_HA,
 # config.LOGSFR_PIV_DUST, config.Z_PIV.
 HaLF_JWST_Z21.kappa_ha_log  = 41.10
-HaLF_JWST_Z21.logsfr_piv_ha = 0.2
+HaLF_JWST_Z21.logsfr_piv_ha = 1.0
 HaLF_JWST_Z21.logsfr_piv_dust = 1.0
 HaLF_JWST_Z21.z_piv = 5.0
 
 HaLF_JWST_Z21.data_file = 'REWRITTEN_AT_LAUNCH'
 
-# external anchor on <A_Halpha>, evaluated AT THE PIVOTS so it constrains the
-# sampled A1_dust exactly
+# external anchor on <A_Halpha> (Covelo-Paz+25: 0.47 mag at their median logSFR = 1.26,
+# config.A_HA_PRIOR_LOGSFR), so it constrains A1_dust + 0.26 q_dust. OFF in every Paper I run.
 HaLF_JWST_Z21.use_aha_prior = False
 HaLF_JWST_Z21.aha_prior_mean = 0.47
 HaLF_JWST_Z21.aha_prior_sigma = 0.30
 HaLF_JWST_Z21.aha_prior_z = 5.0
-HaLF_JWST_Z21.aha_prior_logsfr = 1.0
+HaLF_JWST_Z21.aha_prior_logsfr = 1.26
 
 # Gaussian prior on the Halpha calibration offset dkappa. Off by default:
 # against a dkappa posterior of width ~0.15 an N(0, 0.3) is BINDING.

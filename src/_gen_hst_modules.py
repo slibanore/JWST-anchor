@@ -285,11 +285,21 @@ ZCUT = ('        # z below the cut only: above it the same sky is covered far\n'
         '        self.UVLF_HST = self.UVLF_HST[self.UVLF_HST[:, 0] '
         '< self.hst_zle8_cut]\n')
 
-# config.LIK_SRC, so this script works wherever it is placed in the tree
-ROOT = C.LIK_SRC
-for cls, zdesc, zcut in (
-        ('UVLF_HST_ST_Z21', ', all z', ''),
-        ('UVLF_HST_zle8_ST_Z21', ', z < hst_zle8_cut', ZCUT)):
-    path = os.path.join(ROOT, cls, '__init__.py')
-    open(path, 'w').write(TEMPLATE.format(cls=cls, zdesc=zdesc, zcut=zcut))
-    print('wrote', path)
+MODULES = {'UVLF_HST_ST_Z21': (', all z', ''),
+           'UVLF_HST_zle8_ST_Z21': (', z < hst_zle8_cut', ZCUT)}
+
+
+def render(cls):
+    """The source of one module, without writing it (tests compare it with the
+    file on disk)."""
+    zdesc, zcut = MODULES[cls]
+    return TEMPLATE.format(cls=cls, zdesc=zdesc, zcut=zcut)
+
+
+if __name__ == '__main__':
+    # config.LIK_SRC, so this script works wherever it is placed in the tree.
+    # Writes only when RUN, never on import.
+    for cls in MODULES:
+        path = os.path.join(C.LIK_SRC, cls, '__init__.py')
+        open(path, 'w').write(render(cls))
+        print('wrote', path)

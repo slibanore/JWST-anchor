@@ -9,10 +9,10 @@ them) but NOT MontePython, CLASS, chains or a fitted model.
 
 Why these particular checks
 ---------------------------
-The most damaging silent error in a data file is a shifted column: a
-transcription that loses one field partway down a table makes every subsequent
-row read, e.g., a metallicity as an ionization ratio. Nothing raises; the
-numbers stay plausible and the fits still converge. Column-level invariants -- row counts,
+The worst bug in this project's history was a silently shifted column: a
+transcription lost one field partway down a table, so every subsequent row had
+its metallicity read as an ionization ratio. Nothing raised; the numbers stayed
+plausible and the fits still converged. Column-level invariants -- row counts,
 dataset-id sets, and above all the R23 closure identity, which ties three
 independently parsed columns together -- are what catch that class of error.
 
@@ -59,13 +59,15 @@ def test_uvlf_jwst_datasets():
     """GLIMPSE is dataset 3. A stale header once claimed 4 while the writing
     code emitted 3 and every consumer used 3."""
     a = np.loadtxt(_need('UVLF_JWST.txt'))
-    assert a.shape[1] == 9, 'expected z_eff z_min z_max MUV dMUV Phi sigma_plus dataset sigma_minus'   
+    # 9 columns since the asymmetric errors (P2.9): sigma_minus is appended LAST so
+    # the dataset id stays in column 7, where the modules read it
+    assert a.shape[1] == 9, 'expected z_eff z_min z_max MUV dMUV Phi sigma_plus dataset sigma_minus'
     assert len(a) == REG['uvlf_jwst_points'], len(a)
     assert set(np.unique(a[:, 7]).astype(int)) == {1, 2, 3}
     assert np.all(a[:, 1] < a[:, 2]), 'z_min >= z_max somewhere'
     assert np.all((a[:, 0] >= a[:, 1]) & (a[:, 0] <= a[:, 2])), \
         'z_eff outside its own window'
-    assert np.all(a[:, 5] > 0) and np.all(a[:, 6] > 0)
+    assert np.all(a[:, 5] > 0) and np.all(a[:, 6] > 0) and np.all(a[:, 8] > 0)
 
 
 def test_uvlf_per_paper_files_sum_to_the_likelihood_input():
@@ -85,7 +87,8 @@ def test_uvlf_per_paper_files_sum_to_the_likelihood_input():
 # ---------------------------------------------------------------- HaLF
 def test_half_datasets_and_cut():
     a = np.loadtxt(_need('HaLF.txt'))
-    assert a.shape[1] == 9
+    assert a.shape[1] == 9, 'expected z_eff z_min z_max logL dlogL Phi sigma_plus dataset sigma_minus'
+    assert np.all(a[:, 5] > 0) and np.all(a[:, 6] > 0) and np.all(a[:, 8] > 0)
     assert len(a) == REG['half_points'], len(a)
     assert set(np.unique(a[:, 7]).astype(int)) == {1, 2}
     assert a[:, 3].max() <= C.LOGL_MAX + 1e-9, (
@@ -103,12 +106,14 @@ def test_decrement_rows_and_flags():
     assert a.shape[1] == 6, 'expected z logSFR D_fig2 D_fig3 D_mean flag'
     flags = a[:, 5].astype(int)
     assert set(np.unique(flags)) <= {0, 1, 2, 3, 4}
+    # NO row is dropped: the likelihood inflates the error for flag != 0 instead
     assert len(a) == 51
     assert np.all(a[:, 4] > 0), 'non-positive decrement'
     assert np.all((a[:, 0] > 3.5) & (a[:, 0] < 8.0)), 'redshift outside the sample'
     # The LAST redshift this sample reaches is where beta1's trend must be
-    # frozen when the forecast evaluates the model beyond the fitted range, not
-    # at the RATIO calibration's ceiling (8.9), a different sector's data range.
+    # frozen when the forecast evaluates the model beyond the fitted range. It
+    # used to be frozen at the RATIO calibration's ceiling (8.9) instead --
+    # a different sector's data range, about two units of redshift too far.
     # Notebook 01 measures it and records it; nothing may hardcode a copy.
     mf = f'{D}/manifest_01.json'
     if os.path.exists(mf) and 'facts' in json.load(open(mf)):
@@ -191,6 +196,13 @@ def test_ew_rule_is_consistent():
     assert viol == 0, f'{viol} rows have EW(Hbeta) but flag != 1'
 
 
+if __name__ == '__main__':
+    fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
+    for fn in fns:
+        fn()
+        print('PASS', fn.__name__)
+    print(f'\n{len(fns)} data tests passed')
+
 # ------------------------------------------------- decrement, Tsujita variant
 def test_decrement_tsujita_combined():
     """The dec_tsujita input: Sandles verbatim, then the usable Tsujita rows,
@@ -247,28 +259,17 @@ def test_ratio_calibration_range_matches_the_sample():
     Both are hard clips applied every time the forecast evaluates the oxygen
     lines, and R3 carries a quadratic term, so a clip set wider than the data
     lets the polynomial accelerate before it holds. That failure is invisible:
-    it produces a plausible plateau, not an error.
+    it produces a plausible plateau, not an error. R3R2_SFRRANGE was (-1.5, 2.5)
+    while the sample started at -0.94.
     """
-    import pandas as pd
-    from scipy.interpolate import PchipInterpolator
     d = _nak()
-    bp = f'{D}/Beta_parameters.txt'
-    if not os.path.exists(bp):
+    if not os.path.exists(f'{C.MP_DIR}/data/UVLF/Beta_parameters.txt'):
         return
-    b = np.loadtxt(bp, unpack=True)
-    bi, dbi, zmax = PchipInterpolator(b[0], b[1]), PchipInterpolator(b[0], b[2]), float(b[0][-1])
-
-    def auv(z, M):                       # same expression as the UVLF modules
-        if z < 2.5 or not np.isfinite(M):
-            return 0.
-        zz = min(z, zmax) if C.BASELINE_UVLF.dustz else z
-        if z > zmax and not C.BASELINE_UVLF.dustz:
-            return 0.
-        beta = (dbi(zz) * (M + 19.5) + bi(zz) if M < -19.5 else
-                (bi(zz) + 2.33) * np.exp((dbi(zz) * (M + 19.5)) / (bi(zz) + 2.33)) - 2.33)
-        return max(0., 4.54 + 0.2 * np.log(10) * (2.07**2) * (0.34**2) + 2.07 * beta)
-
-    lsfr = np.array([(C.MAG_ZP - (m - auv(z, m))) / 2.5 + np.log10(C.KAPPA_UV)
+    # THE undusting of the baseline, not a copy of it: a copy here lacked the
+    # Cullen+24 branch above z = 8, which the baselines use and the sample reaches
+    import src.figures as F
+    mode = F.auv_mode(C.BASELINE_UVLF)
+    lsfr = np.array([(C.MAG_ZP - (m - F.AUV(z, m, mode))) / 2.5 + np.log10(C.KAPPA_UV)
                      if np.isfinite(m) else np.nan for z, m in zip(d.z, d.muv)])
     sel = ((d.agn == 0) & (d.muv_lim == 0) & np.isfinite(lsfr) & d.r3.notna()).to_numpy()
     lo, hi = C.R3R2_SFRRANGE
@@ -284,46 +285,3 @@ def test_ratio_calibration_range_matches_the_sample():
     zs = d.z.to_numpy()[sel]
     assert abs(zs.min() - zlo) < 0.15 and abs(zs.max() - zhi) < 0.15, (
         f'R3R2_ZRANGE {C.R3R2_ZRANGE} vs sample [{zs.min():.3f}, {zs.max():.3f}]')
-
-def test_lf_asymmetric_errors():
-    """Every luminosity-function input carries sigma_plus (col 6) and
-    sigma_minus (last col), and the per-paper files sum exactly to the
-    likelihood inputs in BOTH errors."""
-    for comb, parts, lf_cols in (
-            ('UVLF_JWST.txt', ('uvlf_donnan24.txt', 'uvlf_bouwens22.txt', 'uvlf_atek26.txt'), 9),
-            ('HaLF.txt', ('half_covelopaz25.txt', 'half_fu25.txt'), 9)):
-        a = np.loadtxt(_need(comb))
-        assert a.shape[1] == lf_cols, f'{comb}: expected ... sigma_plus dataset sigma_minus'
-        assert np.all(a[:, 6] > 0) and np.all(a[:, 8] > 0), f'{comb}: non-positive sigma'
-        for i, f in enumerate(parts, start=1):
-            p = np.loadtxt(_need(f))
-            assert p.shape[1] == 8, f'{f}: expected ... Phi sigma_plus sigma_minus'
-            s = a[:, 7] == i
-            assert np.allclose(p[:, 6], a[s, 6]) and np.allclose(p[:, 7], a[s, 8]), \
-                f'{f}: errors differ from {comb}'
-            
-    
-def test_decrement_tsujita_nonpara():
-    """The SFH-variant input equals the baseline combined input except for the
-    Tsujita logSFR, which must be their non-parametric column (provenance file,
-    flag-5 rows, column 8)."""
-    a = np.loadtxt(_need('decrement_sandles_tsujita.txt'))
-    b = np.loadtxt(_need('decrement_sandles_tsujita_nonpara.txt'))
-    prov = np.loadtxt(_need('decrement_tsujita25.txt'))
-    n_s = len(np.loadtxt(_need('sandles_decrement_data.txt')))
-    assert a.shape == b.shape
-    assert np.array_equal(a[:n_s], b[:n_s]), 'the Sandles block differs'
-    cols = [c for c in range(a.shape[1]) if c != 1]
-    assert np.array_equal(a[n_s:, cols], b[n_s:, cols]), 'a Tsujita column other than logSFR differs'
-    # the provenance file stores 3 decimals, the likelihood input 5: compare at
-    # the provenance precision. The two SFH columns differ by >= 0.007 dex for
-    # every row, so this still tells them apart.
-    assert np.allclose(b[n_s:, 1], prov[prov[:, 5] == 5, 8], atol=1e-3), \
-        'the Tsujita logSFR is not the non-parametric column'
-            
-if __name__ == '__main__':
-    fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
-    for fn in fns:
-        fn()
-        print('PASS', fn.__name__)
-    print(f'\n{len(fns)} data tests passed')

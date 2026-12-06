@@ -307,9 +307,11 @@ def write_inputs(flags: C.Flags, tag: str, seed_from=None,
         # at another kappa_UV or likelihood version.
         mf = f'{C.CHAIN_DIR}/{C.resolve_tag(src_tag)}/manifest.json'
         assert os.path.exists(mf), f'{src_tag}: no manifest, cannot verify its conventions'
-        want = C.frozen_conventions()
-        want['DKAPPA_PRIOR'] = list(C.DKAPPA_PRIOR)
-        have = json.load(open(mf))['conventions']
+        m = json.load(open(mf))
+        # only the conventions the SOURCE depends on: a UV-only backbone is not
+        # invalidated by a change in the line sector
+        want = C.conventions_for(m['flags']['sector'])
+        have = m['conventions']
         bad = {k: (have.get(k), v) for k, v in want.items() if have.get(k) != v}
         assert not bad, (f'{src_tag} was fitted under other frozen conventions {bad}: '
                          're-run it before pinning to it')

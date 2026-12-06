@@ -19,8 +19,7 @@ historically OVERESTIMATED the production rate by a factor of a few, so treat it
 as an upper bound for budgeting.
 """
 import subprocess, glob, time, json, signal, shutil
-from config import (BASE as NEW_BASE, GALLUMI_DIR, MP_DIR, CLASS_DIR,
-                    ANALYSIS_DIR, DATA_DIR as JWST_DIR, CHAIN_DIR, SMOKE_DIR,
+from config import (GALLUMI_DIR, MP_DIR, ANALYSIS_DIR, CHAIN_DIR, SMOKE_DIR,
                     fig_dir, EDGE_FRAC_REPORT, EDGE_FRAC_QUOTE, COSMO_TOL)
 import os
 import numpy as np
@@ -29,17 +28,11 @@ from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 from scipy.stats import gaussian_kde
 
-try:                      # only needed by emcee_report
-    import emcee as _emcee
-except ImportError:
-    _emcee = None
-
 
 def FIG_DIR_notebook(nb):
     """Figure directory of a notebook: a thin wrapper of config.fig_dir, used by
     setup()."""
     return fig_dir(str(nb))
-from classy import Class
 
 # ----------------------------------------------------------------------------------
 # GALLUMI-verbatim parameter definitions (start value, lower, upper, sigma, scale).
@@ -224,26 +217,7 @@ def patch_mp_initial_compute(mp_dir):
 
 
 # ==================================================================================
-# 2. Covmat / bestfit handling
-# ==================================================================================
-def _read_names(fname):
-    return open(fname).readline().lstrip('#').replace(' ', '').strip().split(',')
-
-
-def slice_covmat(src, dst, keep):
-    """Write a covmat containing only `keep`, name-matched and in the order of
-    `keep`. MontePython can auto-adapt a covmat with extra names; an explicit slice
-    keeps the proposal provenance unambiguous. Entries are in SAMPLED units, and
-    slicing never converts."""
-    names = _read_names(src)
-    cov = np.loadtxt(src)
-    idx = [names.index(k) for k in keep]           # KeyError-by-ValueError if missing
-    np.savetxt(dst, cov[np.ix_(idx, idx)], header=','.join(keep))
-    return dst
-
-
-# ==================================================================================
-# 3. Chain-column bookkeeping (columns by name, never by hardcoded index)
+# 2. Chain-column bookkeeping (columns by name, never by hardcoded index)
 # ==================================================================================
 def chain_columns(param_file):
     """{name: column} + {name: scale} from the param file itself.
@@ -269,7 +243,7 @@ def chain_columns(param_file):
 
 
 # ==================================================================================
-# 4. Smoke test / launch / status / suspend / resume / R-1
+# 3. Smoke test / launch / status / suspend / resume / R-1
 # ==================================================================================
 def _mp_cmd(param, bestfit, covmat, f=0.5):
     return ['python3', 'montepython/MontePython.py', 'run', '--conf', 'default.conf',
@@ -401,7 +375,7 @@ def gelman_rubin(P):
 
 
 # ==================================================================================
-# 5. Chain loading / plotting (verbatim conventions from notebook 3)
+# 4. Chain loading / plotting (verbatim conventions from notebook 3)
 # ==================================================================================
 def load_chains(pattern):
     """Per-chain burn-in, MontePython convention: drop leading points until -lnL first
@@ -437,20 +411,11 @@ def wquant(x, w, q):
     return float(np.interp(q, cw / cw[-1], x[i]))
 
 
-def wcorr(x, y, w):
-    mx, my = np.average(x, weights=w), np.average(y, weights=w)
-    cov = np.average((x - mx) * (y - my), weights=w)
-    sx = np.sqrt(np.average((x - mx) ** 2, weights=w))
-    sy = np.sqrt(np.average((y - my) ** 2, weights=w))
-    return cov / (sx * sy)
-
-
 def _kde2(ax, x, y, w, color, filled=True, ls='-'):
     """68 and 95 per cent contours. filled=False draws outlines only, which is
     how a variant is distinguished from its reference when both share a colour:
     the eye reads 'same model, one ingredient removed' from the empty contour
     without needing a second hue."""
-    from scipy.stats import gaussian_kde
     k = gaussian_kde(np.vstack([x, y]), weights=w)
     xg = np.linspace(x.min(), x.max(), 60)
     yg = np.linspace(y.min(), y.max(), 60)
@@ -475,9 +440,6 @@ def triangle(runs, params, out=None, thin_to=4000, panel=1.55, label_fs=13, tick
     Column lookup is PER RUN, so runs with different varying sets overlay
     correctly and a missing parameter simply skips that run's panel. Panels touch,
     share per-parameter limits, and only edge panels carry tick labels."""
-    import matplotlib.pyplot as plt
-    from matplotlib.ticker import MaxNLocator
-    from matplotlib.lines import Line2D
     n = len(params)
 
     # thin once, and compute shared per-parameter limits across all runs
@@ -544,15 +506,8 @@ def triangle(runs, params, out=None, thin_to=4000, panel=1.55, label_fs=13, tick
     return fig
 
 
-def emcee_to_stack(chain):
-    """Wrap a flat emcee chain (N, ndim) into the [mult, -lnL, params...] stack
-    format that triangle()/wcorr() consume; pair with
-    cols = {name: 2+i for i, name in enumerate(names)}."""
-    return np.column_stack([np.ones(len(chain)), np.zeros(len(chain)), chain])
-
-
 # ==================================================================================
-# MCMC diagnostics: one-stop reports for MontePython and emcee runs
+# MCMC diagnostics: one-stop report for MontePython runs
 # ==================================================================================
 
 def param_bounds(param_file):
@@ -805,77 +760,3 @@ def mp_report(pattern, param_file, strict=0.01, edge_frac=EDGE_FRAC_REPORT,
           f'({" + ".join(f"{e:.0f}" for e in ess)})')
     return dict(rows=rows, flags=flags, R1=R1, cov=cov, corr=corr, names=V,
                 mlnL=(mlnL_min, mlnL_mean, neff), ess=ess)
-
-def emcee_report(src, names, discard=0, bounds=None, corr_min=0.5):
-    """One-stop report for an emcee run. src: EnsembleSampler OR HDFBackend
-    (both expose get_chain/get_log_prob). Prints and returns a dict.
-
-      tau        integrated autocorrelation time per parameter; the PRIMARY
-                 emcee convergence measure. steps/tau > 50 is the working
-                 standard (tau itself is unreliable below ~50 tau of chain).
-      split-Rhat Gelman-Rubin across the walker half-chains. CAVEAT: ensemble
-                 walkers are coupled by construction, so this is OPTIMISTIC --
-                 a bad split-Rhat is meaningful, a good one is necessary but
-                 not sufficient. tau remains the arbiter.
-      table      percentiles, bestfit (max log-prob), (best-median)/std ridge
-                 displacement, prior-edge occupancy if `bounds` given
-                 ({name: (lo, hi)}), same conventions as mp_report.
-      N_eff      2*(<-lnP> - min(-lnP)) as in mp_report (uses the log-PROB,
-                 i.e. includes priors: prior-dominated parameters contribute
-                 ~0, exactly the diagnostic intent).
-      cov        sample covariance of the flat chain (proposal-matrix grade).
-    """
-    import emcee as _emcee
-    c3 = src.get_chain(discard=discard)                    # (nsteps, nwalkers, ndim)
-    lp = src.get_log_prob(discard=discard, flat=True)
-    flat = c3.reshape(-1, c3.shape[2])
-    nsteps, nwalk, ndim = c3.shape
-    assert ndim == len(names), (ndim, len(names))
-    tau = _emcee.autocorr.integrated_time(c3, quiet=True)
-
-    # split-Rhat: each walker cut in half -> 2*nwalk sequences
-    half = nsteps // 2
-    segs = np.concatenate([c3[:half], c3[half:2*half]], axis=1)   # (half, 2*nwalk, ndim)
-    W = segs.var(axis=0, ddof=1).mean(axis=0)
-    B = half * segs.mean(axis=0).var(axis=0, ddof=1)
-    rhat = np.sqrt(((half - 1) / half * W + B / half) / W)
-
-    ib = np.argmax(lp)
-    print(f'{"param":>16} {"tau":>6} {"n/tau":>6} {"Rhat-1":>8} {"median":>9} '
-          f'{"16-84":>17} {"best":>9} {"(b-m)/s":>7}  edge(lo/hi)')
-    rows = {}
-    for i, n in enumerate(names):
-        p16, p50, p84 = np.percentile(flat[:, i], [16, 50, 84])
-        sd = flat[:, i].std()
-        disp = (flat[ib, i] - p50) / sd if sd > 0 else 0.
-        mark = ' RIDGE-DISP' if abs(disp) > 1 else ''
-        estr = '   ---'
-        if bounds and n in bounds and np.all(np.isfinite(bounds[n])):
-            lo, hi = bounds[n]; span = hi - lo
-            elo = (flat[:, i] < lo + 0.05 * span).mean()
-            ehi = (flat[:, i] > hi - 0.05 * span).mean()
-            estr = f'{elo:.3f}/{ehi:.3f}'
-            if elo > 0.025 and ehi > 0.025: mark += ' PRIOR-FLAT?'
-            elif max(elo, ehi) > 0.025: mark += ' WALL?'
-        print(f'{n:>16} {tau[i]:6.1f} {nsteps/tau[i]:6.0f} {rhat[i]-1:8.4f} {p50:9.4f} '
-              f'[{p16:8.4f},{p84:8.4f}] {flat[ib, i]:9.4f} {disp:+7.2f}  {estr}{mark}')
-        rows[n] = dict(tau=tau[i], ntau=nsteps/tau[i], rhat1=rhat[i]-1,
-                       pct=(p16, p50, p84), best=flat[ib, i], disp=disp)
-    print(f'min steps/tau = {(nsteps/tau).min():.0f} (want > 50) | '
-          f'max Rhat-1 = {(rhat-1).max():.4f} (optimistic; tau is the arbiter)')
-
-    # covariance (returned, proposal-matrix grade) + guarded correlation
-    cov = np.cov(flat.T)
-    sd_all = np.sqrt(np.diag(cov))
-    sd_safe = np.where(sd_all > 0, sd_all, 1.)
-    corr = np.where(np.outer(sd_all > 0, sd_all > 0), cov / np.outer(sd_safe, sd_safe), 0.)
-    print(f'strong correlations (|r| >= {corr_min:.2f}):')
-    pairs = [(names[i], names[j], corr[i, j]) for i in range(ndim)
-             for j in range(i + 1, ndim) if abs(corr[i, j]) >= corr_min]
-    for a, b, r in pairs: print(f'   {a:>14} -- {b:<14} r = {r:+.2f}')
-    if not pairs: print('   none')
-    neff = 2. * (lp.max() - lp.mean())
-    print(f'-lnP: min = {-lp.max():.2f}, mean = {-lp.mean():.2f} '
-          f'-> N_eff = {neff:.1f} constrained directions ({ndim} sampled)')
-    return dict(rows=rows, tau=tau, rhat1=rhat-1, cov=cov, corr=corr, names=names,
-                neff=neff, best=flat[ib], mlnP_min=-lp.max())

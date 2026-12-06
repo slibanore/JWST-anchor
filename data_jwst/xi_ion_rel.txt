@@ -7,3 +7,4 @@
 0.06     0.000   24.82    4.0   10.0  nan    nan    z     1    spec 2412.01358  OK  # Llerena+25 Sec. 4.1; fit to the bin medians (upper limits imputed at half value)
 0.000    0.15    28.17    4.0   10.0  nan    -18.0  M     1    spec 2412.01358  OK  # Llerena+25 Sec. 4.2, all z; M_UV DUST-CORRECTED; sample complete for M_UV <~ -18, z <~ 7 (Sec. 3.4)
 0.000    0.16    28.49    5.0   7.0   nan    -18.0  M     1    spec 2412.01358  OK  # Llerena+25 Table 1, z = 5-7 bin (median z 5.79, 366 galaxies); same caveats
+0.07     0.000   25.05    3.9   8.9   nan    nan    z     2    line 2310.01112  OK  # Simmonds+24a xi_ion,0(z) of the ELGs, as typed in xi_ion_literature_z4-7.ipynb (RELATIONS); not re-read here: CHECK

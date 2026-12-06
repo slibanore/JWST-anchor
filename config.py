@@ -31,7 +31,7 @@ import math
 import json
 import os
 import subprocess
-from dataclasses import dataclass, asdict, fields
+from dataclasses import dataclass, asdict, fields, replace
 
 # ============================================================================
 # 1. Paths
@@ -106,19 +106,30 @@ HST_ZLE8_CUT = 8.5
 # unmodified zeus21. Quantities at other redshifts are DERIVED from the chain,
 # never obtained by moving a pivot.
 Z_PIV = 5.0
-LOGSFR_PIV_HA = 0.2       # L_Ha(SFR) power law, at the HaLF sample's median
+LOGSFR_PIV_HA = 1.0       # L_Ha(SFR) power law: dkappa is quoted at this SFR
 LOGSFR_PIV_RATIO = 0.6    # R3/R2 and Z-SFR sectors, at their sample's median
 LOGSFR_PIV_DUST = 1.0     # attenuation law, where dust ACTS
 SFE_Z_PIV = 8.0           # epsilon_*(z) and Mc(z); == zeus21 AstroParams._zpivot
 
-# The three SFR pivots are NOT interchangeable: p_Ha is defined about the first,
-# a0/b0/Z0 about the second, A1_dust about the third.
+# dkappa and p_Ha are defined about LOGSFR_PIV_HA, A1_dust about LOGSFR_PIV_DUST,
+# a0/b0/Z0 about LOGSFR_PIV_RATIO. The first two coincide by choice, so dkappa and
+# A1_dust are quoted at the same SFR, but stay separate constants. Moving
+# LOGSFR_PIV_HA is an exact reparametrisation, dkappa -> dkappa + (p_Ha - 1) x
+# (new - old pivot), a shear with unit Jacobian: it changes no fit and no derived
+# quantity while the posterior stays away from the dkappa box. From 0.2 to 1.0,
+# the old -0.27 at p_Ha = 1.20 becomes -0.27 + 0.20 x 0.8 = -0.11. Moving
+# LOGSFR_PIV_DUST is not exact: A1_dust >= 0 is a box edge at the pivot.
 
 CASE_B_DECREMENT = 2.86   # intrinsic Ha/Hb, Case B, Te = 1e4 K -- FIXED
 KAPPA_UV = 1.31e-28       # Murphy+11 / Kennicutt & Evans 2012 far-UV (Starburst99,
                           # Kroupa, Z_sun, constant SF over 100 Myr): 10^-43.35 x nu(1528 A),
                           # to Salpeter with Madau & Dickinson's 0.67
 KAPPA_HA_LOG = 41.10      # same model: 41.27 (Kroupa) - log10(1/0.67) = 41.10, = Kennicutt 1998
+# kappa_UV of Madau & Dickinson (2014), Salpeter: the convention of their Eq. 15
+# fit and of the published UV SFRDs we plot. LITERATURE ONLY -- it places
+# published points in their own convention, never enters the model (KAPPA_UV),
+# and sits log10(KAPPA_UV / KAPPA_UV_MD14) = 0.057 dex below ours.
+KAPPA_UV_MD14 = 1.15e-28
 
 # Version of the likelihood semantics. Recorded in every manifest, so run_guard
 # refuses chains sampled with other module code. 2: smooth dust switch
@@ -142,9 +153,9 @@ CHABRIER_TO_SALPETER = 0.2
 # z ~ 35, where extrapolating b2 would drive R2 down by ~4 dex.
 R3R2_ZRANGE = (3.8, 8.9)
 Z_RATIO_MAX = 8.9         # named because three modules clip on it
-# The SPAN OF THE FITTED SAMPLE, rounded outward: the selected Nakajima+23 rows
-# run -0.936 to +2.515 in log10 SFR. A wider range would let the QUADRATIC R3
-# term run outside the data before the clip holds.
+# The SPAN OF THE FITTED SAMPLE, rounded outward to 0.01 (notebook 05 prints it
+# and asserts this). A wider range would let the QUADRATIC R3 term run outside
+# the data before the clip holds.
 # NOT a Sanders quantity: this bounds the DIRECT calibration, which is fitted on
 # Nakajima. Sanders' own validity window is SANDERS_X_RANGE, in metallicity, and
 # it bounds the metallicity route only. The two happen to agree at the faint end
@@ -236,18 +247,19 @@ NATT_PRIOR = (NATT_CARDELLI, 0.25)   # (mean, sigma) on n_att
 # named in one place, so changing it cannot leave the prior behind.
 NATT_FIXED = NATT_PRIOR[0]      # = NATT_CARDELLI = 1.177
 
-# Optional external anchor on the Halpha attenuation. The HaLF alone cannot
-# separate dust from the calibration: it constrains only the product
-# (L_Ha/SFR)_int x 10^(-0.4 A_Ha). Covelo-Paz+25 report a median A_Ha = 0.47 mag
-# from SED fitting, validated against JADES DR3 decrements for 86 sources. The
-# 0.30 mag width covers the dominant systematic, the assumed ratio of nebular to
-# stellar reddening: Covelo-Paz set E(B-V)_neb = E(B-V)_stellar while Fu+25
-# prefer about half that.
+# Optional external anchor on the Halpha attenuation (Flags.aha_prior). OFF in
+# every Paper I run: with the old pivots, refitting without it moved A1_dust by
+# 1.1 sigma and no other parameter by more than 0.1 sigma (paper draft, Sec. II D).
+# Covelo-Paz+25 report a median A_Ha = 0.47 mag (SED fitting,
+# validated against JADES DR3 decrements); the 0.30 mag width covers the assumed
+# nebular-to-stellar reddening ratio (1 for Covelo-Paz, ~0.5 for Fu+25).
 A_HA_PRIOR = (0.47, 0.30)          # (mean, sigma) in magnitudes
-# Evaluated AT THE PIVOTS, so the prior constrains the sampled A1_dust exactly
-# rather than the combination A1 + q (logSFR - 1) + r (z - 5).
+# Where the 0.47 was measured: their median detected galaxy, SFR = 10 Msun/yr in
+# their Chabrier calibration, SFR = 10^-41.36 L_Ha (their Eq. 9), i.e.
+# logSFR = 1 + 41.36 - KAPPA_HA_LOG = 1.26 on ours. Evaluated there, the prior
+# acts on A1 + 0.26 q, not on A1_dust alone.
 A_HA_PRIOR_Z = 5.0                 # = Z_PIV
-A_HA_PRIOR_LOGSFR = 1.0            # = LOGSFR_PIV_DUST
+A_HA_PRIOR_LOGSFR = 1.26
 
 # A_Ha TIED to the UV dust correction, a test of the fitted dust law (paper
 # App. C, Flags.aha_tie):
@@ -342,6 +354,29 @@ def frozen_conventions() -> dict:
                 DKAPPA_PRIOR=None)          # filled below, after DKAPPA_PRIOR
 
 
+# Conventions that enter ONLY the line sector (Halpha relation, dust, decrement,
+# line ratios). A UV-only chain does not depend on them, so they are not compared
+# when it is loaded or pinned: changing one of them never invalidates it.
+LINE_ONLY_CONVENTIONS = ('LOGSFR_PIV_HA', 'LOGSFR_PIV_RATIO', 'LOGSFR_PIV_DUST',
+                         'CASE_B_DECREMENT', 'KAPPA_HA_LOG',
+                         'CHABRIER_TO_SALPETER', 'LOGL_MAX', 'DEC_FRAC_ERR',
+                         'SIGMA_LOGSFR_DEC', 'PHA_FIXED', 'NATT_FIXED',
+                         'Z_RATIO_MAX', 'R3R2_SFRRANGE', 'NATT_PRIOR',
+                         'A_HA_PRIOR', 'DKAPPA_PRIOR')
+
+
+def conventions_for(sector: str) -> dict:
+    """The frozen conventions a run of this sector depends on: what a manifest
+    records (sector 'joint', i.e. all of them) and what run_guard and a pinned
+    backbone compare."""
+    conv = frozen_conventions()
+    conv['DKAPPA_PRIOR'] = list(DKAPPA_PRIOR)
+    assert set(LINE_ONLY_CONVENTIONS) <= set(conv), set(LINE_ONLY_CONVENTIONS) - set(conv)
+    if sector == 'uvlf':
+        conv = {k: v for k, v in conv.items() if k not in LINE_ONLY_CONVENTIONS}
+    return conv
+
+
 # ============================================================================
 # 4. Flags, tag grammar, experiment sets
 # ============================================================================
@@ -376,12 +411,10 @@ class Flags:
     #   0.0 gives the linear form, which acts at every redshift and is therefore
     #   constrained by the HST block (r = -0.97 with dlog10eps*/dz). 8.0 gives
     #   the one-sided form, where the high-z data set the slope by themselves.
-    aha_prior: bool = False    # external anchor on <A_Halpha> (see A_HA_PRIOR)
-    #   Off by default: the paper should show both, because the difference is
-    #   what the external anchor buys.
+    aha_prior: bool = False    # external anchor on A_Halpha (see A_HA_PRIOR).
+    #   Off in every Paper I run; kept so that older manifests still load.
     dkappa_prior: bool = False   # Gaussian prior on dkappa (see DKAPPA_PRIOR)
-    #   Off by default: the A1_dust anchor is what breaks the dkappa-A1
-    #   degeneracy, so this should be shown unnecessary rather than relied on.
+    #   Off: the decrement already breaks the dkappa-A1 degeneracy.
     dustz: bool = False        # undust the z > 8 UVLF by extrapolating beta(z)
     #   The beta tabulation (Bouwens+14) ends at z = 8, so with dustz = False the
     #   data are undusted below z = 8 and not above it while the model predicts
@@ -761,7 +794,7 @@ HA_PARS = {
     #   A_Ha = max(0, A1_dust + q_dust (logSFR - 1) + r_dust (z - 5))
     # A1_dust > 0 and q_dust > 0 make the fully-flat region EMPTY: reaching it
     # would need A1 < -0.9 q.
-    #   A1_dust  attenuation at logSFR = 1: Covelo-Paz+25 measure 0.47 mag
+    #   A1_dust  attenuation at logSFR = 1 (Covelo-Paz+25: 0.47 mag at 1.26)
     #   q_dust   mag per dex: 0.56 at z = 5 for A_UV (Overzier), ~0.7 (Garn & Best 2010)
     #   r_dust   mag per unit z
     'A1_dust': (0.45, 0.0, 5.0, 0.12, 1),
@@ -959,14 +992,29 @@ BASELINE_UVLF = Flags(sector='uvlf', hst_uvlf=True, jwst_uvlf=True,
 # for Paper II, where [OII]3727 makes it identifiable and it must be sampled.
 # dec_tsujita is already True by default, so it needs no mention here.
 BASELINE_HALPHA = Flags(sector='halpha', lens_half=True, decrement=True,
-                        rdust=True, b1=True, aha_prior=True, fix_backbone=True,
+                        rdust=True, b1=True, fix_backbone=True,
                         fix_natt=True,
                         backbone_from=make_tag(BASELINE_UVLF))
 BASELINE_JOINT = Flags(sector='joint', hst_uvlf=True, jwst_uvlf=True,
                        lens_uvlf=False, lens_half=True, mcz=False, dsig=True,
                        sigma_z_model='acc', dustz=True, decrement=True,
-                       rdust=True, b1=True, aha_prior=True, dkappa_prior=False,
+                       rdust=True, b1=True, dkappa_prior=False,
                        fix_natt=True)
+
+# The runs of Paper I (Table in App.), each ONE change from its baseline.
+PAPER_RUNS = {
+    'uvlf':        BASELINE_UVLF,
+    'uvlf_hst':    replace(BASELINE_UVLF, jwst_uvlf=False),
+    'halpha':      BASELINE_HALPHA,
+    'halpha_natt': replace(BASELINE_HALPHA, fix_natt=False),
+    'halpha_C00':  replace(BASELINE_HALPHA, aha_tie='C00'),
+    'halpha_eq':   replace(BASELINE_HALPHA, aha_tie='eq'),
+    'halpha_tsuNP': replace(BASELINE_HALPHA, tsu_nonpara=True),
+    'halpha_L425': replace(BASELINE_HALPHA, half_logl_max=42.5),
+    'joint':       BASELINE_JOINT,
+    'joint_pHa1':  replace(BASELINE_JOINT, fix_pHa=True),
+    'joint_lensUV': replace(BASELINE_JOINT, lens_uvlf=True),
+}
 
 
 # ============================================================================
@@ -1011,8 +1059,7 @@ def git_commit() -> str:
 def write_manifest(tag: str, f: Flags, **extra):
     """Written at launch, so a chain's configuration never has to be
     reverse-engineered from log.param."""
-    conv = frozen_conventions()
-    conv['DKAPPA_PRIOR'] = list(DKAPPA_PRIOR)
+    conv = conventions_for('joint')
     d = dict(tag=tag, flags=asdict(f), experiments=experiments(f),
              dataset_ids=dataset_ids(f), varying=list(varying(f)),
              # Full prior RANGES, not just names: two runs can share every flag
@@ -1069,8 +1116,7 @@ def run_guard(tag: str, f: Flags, force: bool = False,
                 print(f'WARNING {tag}: manifest predates prior tracking; '
                       'priors NOT verified.')
             if 'conventions' in m:
-                want = frozen_conventions()
-                want['DKAPPA_PRIOR'] = list(DKAPPA_PRIOR)
+                want = conventions_for(f.sector)
                 bad = {k: (m['conventions'][k], want[k]) for k in want
                        if k in m['conventions'] and m['conventions'][k] != want[k]}
                 assert not bad, (

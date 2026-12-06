@@ -330,9 +330,13 @@ def test_aha_prior_is_optional_and_declared():
     assert C.Flags(sector='halpha').aha_prior is False
     assert 'aha' in C.make_tag(C.Flags(sector='halpha', aha_prior=True))
     assert 'aha' in C.make_tag(C.Flags(sector='joint', aha_prior=True))
-    assert C.A_HA_PRIOR_LOGSFR == C.LOGSFR_PIV_DUST, (
-        'the prior must be evaluated AT the pivot, so that it constrains the '
-        'sampled A1_dust directly rather than a derived combination')
+    # OFF in every Paper I run: the baselines must not switch it back on
+    for f in (C.BASELINE_HALPHA, C.BASELINE_JOINT, *C.PAPER_RUNS.values()):
+        assert not f.aha_prior, ('a Paper I run uses the A_Ha prior', C.make_tag(f))
+    # if ever switched on, it acts where Covelo-Paz+25 measure it (their median
+    # detected galaxy, SFR = 10 Msun/yr = 10^-41.36 L_Ha in their calibration),
+    # NOT at our pivot: it then constrains A1 + 0.26 q, not A1 alone
+    assert abs(C.A_HA_PRIOR_LOGSFR - (1. + 41.36 - C.KAPPA_HA_LOG)) < 0.005, C.A_HA_PRIOR_LOGSFR
     # meaningless without Halpha data
     assert C.Flags(sector='uvlf', aha_prior=True) == C.Flags(sector='uvlf')
     # the width must stay generous: the dominant systematic is the assumed
@@ -411,9 +415,8 @@ def test_parameter_tables_are_not_duplicated():
     separate dicts, a prior changed in config silently did not reach the .param
     file -- the local Halpha table still held A_piv at (-2, 4) long after the box
     had been widened and then replaced. They must be the same object."""
-    # chains.py imports classy at module level; a fresh clone need not have a
-    # CLASS build to run the convention tests, so check the source instead when
-    # the import is unavailable.
+    # chains.py no longer imports classy, but its other imports (matplotlib,
+    # scipy) may be missing in a bare environment: check the source then.
     try:
         import src.chains as mt
         assert mt.ASTRO_PARS is C.BACKBONE_PARS
@@ -1424,6 +1427,22 @@ def test_frozen_conventions_are_recorded():
         assert v == want, f'{k}: manifest would record {v}, config has {want}'
 
 
+
+def test_conventions_are_sector_aware():
+    """run_guard compares a chain's manifest with config. A UV-only chain never
+    reads the Halpha pivots, the decrement, kappa_Ha or the line priors, so a
+    change of those must NOT orphan it (it would force a rerun that changes
+    nothing); a line or joint chain must still be refused."""
+    uv, jt = C.conventions_for('uvlf'), C.conventions_for('joint')
+    assert set(uv) == set(jt) - set(C.LINE_ONLY_CONVENTIONS), sorted(set(jt) ^ set(uv))
+    for k in ('LOGSFR_PIV_HA', 'LOGSFR_PIV_DUST', 'KAPPA_HA_LOG', 'A_HA_PRIOR'):
+        assert k in jt and k not in uv, k
+    # everything the UV likelihood reads stays checked
+    for k in ('KAPPA_UV', 'MAG_ZP', 'Z_PIV', 'SFE_Z_PIV', 'SIGMA_MUV_FLOOR', 'LIKELIHOOD_VERSION'):
+        assert k in uv, k
+    assert C.conventions_for('halpha') == jt
+
+
 def test_pHa_leaves_the_vector_but_stays_declared():
     """fix_pHa REMOVES p_Ha from the sampled vector and pins it at a LITERAL.
 
@@ -1714,3 +1733,31 @@ def test_forecast_uses_the_tied_law():
     th = dict(A1_dust=0.16, q_dust=0.7, r_dust=-0.16)
     assert np.allclose(FC.A_Ha(th, s, 5.0, None), mz.A_Ha(5.0, s, 0.16, 0.7, -0.16))
     assert FC._q_local(th, s, 5.0, None) == 0.7
+
+def test_vectorised_auv_is_auv():
+    """figures.AUV_vec / beta_obs, which the population code (src/population.py)
+    uses on whole grids, are the scalar AUV of the likelihood, for every mode --
+    in particular 'cullen', which a copy holding beta(z = 8) would miss."""
+    if _beta_tables() is None:
+        return
+    import src.figures as F
+    Ms = np.linspace(-24., -12., 49)
+    for mode in (False, True, 'cullen'):
+        for z in (2.0, 4.0, 6.0, 8.0, 8.5, 9.0, 10.0, 12.5):
+            want = np.array([F.AUV(z, m, mode) for m in Ms])
+            assert np.allclose(F.AUV_vec(z, Ms, mode), want, atol=1e-12), (mode, z)
+
+
+def test_hst_modules_are_the_generated_ones():
+    """The two HST UVLF modules are written by src/_gen_hst_modules.py from one
+    template. A hand edit of either file, or of the template without
+    regenerating, makes them drift apart silently: compare them with the render."""
+    root = _lik_root()
+    if not os.path.isdir(root):
+        return
+    import src._gen_hst_modules as G
+    for cls in G.MODULES:
+        f = os.path.join(root, cls, '__init__.py')
+        assert open(f).read() == G.render(cls), (
+            f'{cls}/__init__.py differs from _gen_hst_modules.render: regenerate '
+            '(python src/_gen_hst_modules.py) or move the edit into the template')

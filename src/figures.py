@@ -32,6 +32,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from scipy.integrate import simpson
 from scipy.interpolate import PchipInterpolator
+from scipy.optimize import brentq
 from scipy.special import erf
 
 import config as C
@@ -585,6 +586,69 @@ def AUV(z, MUV, dustz=False):
                + 2.07 * beta)  # Overzier 2011
 
 
+def auv_mode(flags):
+    """The `dustz` argument of AUV that reproduces the undusting of a run with
+    these Flags: 'cullen' when z > 8 is undusted with the Cullen+24 slopes (the
+    baselines), else the dustz switch itself. Every caller that converts M_UV to
+    SFR for a given run goes through this, never through flags.dustz alone."""
+    return 'cullen' if flags.dust_cullen else flags.dustz
+
+
+def dAUV_dlogsfr(z, logsfr, dustz):
+    """d A_UV / d log10 SFR at fixed z, as the UV LF undusting implies it.
+
+    A_UV is a function of the OBSERVED magnitude and log SFR of the INTRINSIC one,
+    M_int = M_obs - A_UV(M_obs), so dA/ds = -2.5 A' / (1 - A'), A' = dA_UV/dM_obs.
+    On the bright branch of the beta relation (M_obs < -19.5) A' = 2.07 dbeta/dM
+    is constant, so the slope is too: 0.56 mag/dex at z = 5. Returns (slope,
+    M_obs of a galaxy at that SFR)."""
+    def s_of(M):
+        return (C.MAG_ZP - (M - AUV(z, M, dustz))) / 2.5 + np.log10(C.KAPPA_UV)
+    M = brentq(lambda m: s_of(m) - logsfr, -26., -12.)
+    h = 0.01
+    Ap = (AUV(z, M + h, dustz) - AUV(z, M - h, dustz)) / (2. * h)
+    return -2.5 * Ap / (1. - Ap), M
+
+
+def beta_obs(z, MUV, dustz):
+    """Mean OBSERVED UV slope at observed M_UV (z scalar, M_UV an array): the beta
+    of AUV, vectorised, for the three undusting modes. Above the end of the
+    Bouwens+14 table (z = 8) it exists only for dustz = True (held at z = 8) and
+    'cullen' (Cullen+24, linear in z between z = 8 and 9). Pinned to AUV by
+    tests/test_conventions.py::test_vectorised_auv_is_auv."""
+    AUV(6.0, -19.0, True)                      # loads the beta table into _BETA
+    bi, dbi, zmax = _BETA
+    M = np.asarray(MUV, dtype=float)
+    assert z <= zmax or dustz, f'no beta above z = {zmax} with dustz = False'
+
+    def _b(zz):
+        b, db = float(bi(zz)), float(dbi(zz))
+        return np.where(M < -19.5, db * (M + 19.5) + b,
+                        (b + 2.33) * np.exp(db * (M + 19.5) / (b + 2.33)) - 2.33)
+    if z <= zmax:
+        return _b(z)
+    beta = _b(zmax)
+    if dustz == 'cullen':
+        beta_c = (np.interp(z, (9.0, 10.4, 11.6), (-2.19, -2.45, -2.64))
+                  - 0.15 * (M + 19.0))
+        w = min(1.0, (z - zmax) / (9.0 - zmax))
+        beta = (1.0 - w) * beta + w * beta_c
+    return beta
+
+
+def AUV_vec(z, MUV, dustz):
+    """AUV over an array of OBSERVED M_UV at one z: the same expression, the same
+    switches (zero below z = 2.5, and above the table end with dustz = False)."""
+    M = np.asarray(MUV, dtype=float)
+    AUV(6.0, -19.0, True)
+    if z < 2.5 or (z > _BETA[2] and not dustz):
+        return np.zeros_like(M)
+    beta = beta_obs(z, M, dustz)
+    sigmabeta = 0.34
+    return np.maximum(0.0, 4.54 + 0.2 * np.log(10) * (2.07**2) * (sigmabeta**2)
+                      + 2.07 * beta)
+
+
 # ==========================================================================
 # 3. Data, prepared exactly as the likelihoods prepare it
 # ==========================================================================
@@ -887,7 +951,7 @@ def fig_epsstar(runs, zs=(5., 8., 11.), out=None, n_draw=120):
     return fig
 
 
-def fig_sigma_muv(runs, zg=None, out=None, n_draw=200, width=None, fs=None,
+def fig_sigma_muv(runs, zg=None, out=None, n_draw=200, width=None, fs=None, xlim=None,
                   band_pct=(16., 84.)):
     """sigma_MUV(z), per draw, through mz.sigma_MUV_of_z.
 
@@ -937,6 +1001,8 @@ def fig_sigma_muv(runs, zg=None, out=None, n_draw=200, width=None, fs=None,
     _ticks(ax, fs)
     ax.legend(fontsize=fs - 0.5, frameon=False, loc='upper left', handlelength=1.6)
     fig.subplots_adjust(left=0.13, right=0.98, top=0.98, bottom=0.15)
+    if xlim:
+        ax.set_xlim(*xlim)
     if out:
         fig.savefig(out, dpi=PAPER['dpi'], bbox_inches='tight', pad_inches=0.015)
     return fig
@@ -1985,8 +2051,8 @@ def fig_covariance(run, params=None, out=None, ratios=False, width=None, fs=None
     set: for the joint baseline "UV + Halpha LF" (the backbone), "Halpha LF"
     (calibration and scatter), "Halpha LF + D" (the dust law) and "D" (beta1),
     D being the Balmer decrement. A run without the decrement loses the D blocks.
-    The A1 prior of Covelo-Paz+25 is imposed inside the Halpha LF module, so it
-    counts under "Halpha LF"; say so in the caption.
+    The optional A1 prior (off in every Paper I run) would be imposed inside the
+    Halpha LF module, so it would count under "Halpha LF".
 
     Every off-diagonal cell carries its value to `digits` decimals, in a font
     sized to the cell, without the leading zero unless lead0=True (".51",
@@ -2415,7 +2481,9 @@ def fig_A_Ha(runs, zs=(4.5, 5.3, 6.3), out=None, n_draw=200):
                             alpha=0.22, lw=0)
             ax.plot(sg, np.median(cur, axis=0), color=r.color, lw=1.7,
                     label=r.label)
-        ax.errorbar([1.0], [0.47], yerr=[0.30], fmt='s', ms=6, color='k',
+        # Covelo-Paz+25 at their median detected galaxy, on our SFR scale
+        s_cp, a_cp = C.A_HA_PRIOR_LOGSFR, C.A_HA_PRIOR[0]
+        ax.errorbar([s_cp], [a_cp], yerr=[C.A_HA_PRIOR[1]], fmt='s', ms=6, color='k',
                     label='Covelo-Paz+25 median' if z == zs[0] else None)
         ax.errorbar([-0.1], [0.05], yerr=[0.08], fmt='D', ms=6, color=C_REF,
                     label='Sandles+24' if z == zs[0] else None)
@@ -2423,9 +2491,10 @@ def fig_A_Ha(runs, zs=(4.5, 5.3, 6.3), out=None, n_draw=200):
         if z == zs[0]:
             ax.text(1.7, 2.6, 'Fu+25\nrange', fontsize=7, ha='center',
                     color=C_REF)
-        # dA_UV/dlogSFR at z = 5 for log SFR >= 0.9 (notebook P36), through the
-        # Covelo-Paz point
-        ax.plot(sg, 0.56 * (sg - 1.0) + 0.47, 'k--', lw=1.,
+        # dA_UV/dlogSFR at z = 5 and log SFR = 1 (constant on the bright branch),
+        # through the Covelo-Paz point
+        k_uv = dAUV_dlogsfr(C.Z_PIV, C.LOGSFR_PIV_DUST, auv_mode(C.BASELINE_UVLF))[0]
+        ax.plot(sg, k_uv * (sg - s_cp) + a_cp, 'k--', lw=1.,
                 label=r'slope $= dA_{\rm UV}/d\log$SFR' if z == zs[0] else None)
         ax.set(xlabel=r'$\log_{10}$SFR $[M_\odot\,{\rm yr}^{-1}]$',
                title=f'$z={z:g}$', ylim=(-0.25, 3.0))

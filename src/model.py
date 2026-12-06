@@ -379,15 +379,16 @@ def A_Ha(z, logsfr, A1, q, r, freeze_z=None):
     beyond z = 6.3), while the appendix comparison must NOT, since its point is
     to show the extrapolation and then show it flattening at r_dust = 0.
 
-    A1 is the attenuation at logSFR = 1, chosen to BE the quantity Covelo-Paz+25
-    publish so an external anchor is a prior on a sampled parameter with no
-    conversion. q is in magnitudes per dex; comparable values are 0.56 at z = 5
+    A1 is the attenuation at logSFR = LOGSFR_PIV_DUST = 1, the same pivot as the
+    Halpha relation. Covelo-Paz+25 measure 0.47 mag at logSFR = 1.26 on our
+    scale (config.A_HA_PRIOR_LOGSFR), so A1 is NOT their number: the optional
+    prior acts on A1 + 0.26 q. q is in magnitudes per dex; comparable values are 0.56 at z = 5
     (dA_UV/dlogSFR of the Overzier relation used to undust the UVLF) and ~0.7
     (Garn & Best 2010, in log M*).
 
     Linear rather than a power law: dA/dlogSFR is then constant, so the law can
     never turn the observed luminosity function over -- that needs
-    dA/dlogSFR > p_Ha/0.4. Pivoted where dust ACTS, because at logSFR = 0.2 the
+    dA/dlogSFR > p_Ha/0.4. Pivoted where dust ACTS, because at logSFR ~ 0.2 the
     fitted attenuation is essentially zero and the normalisation could run
     arbitrarily negative at no likelihood cost.
     """
@@ -572,7 +573,7 @@ def r2_direct(logsfr, z, b0, b1, b2):
     return b0 + b1 * (logsfr - R3R2_SFR_PIV) + b2 * (z - R3R2_Z_PIV)
 
 
-# Calibration validity: the fit spans z = 3.8-8.9 and logSFR = -1.5..2.5. Beyond
+# Calibration validity: the fit spans config.R3R2_ZRANGE and R3R2_SFRRANGE. Beyond
 # z ~ 9 the b2 term is EXTRAPOLATED and is the dominant model uncertainty on
 # [OII]. R3R2_ZRANGE and R3R2_SFRRANGE are imported from config; do not
 # re-assign them here.

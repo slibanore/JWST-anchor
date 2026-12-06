@@ -2,13 +2,13 @@
 HaLF_JWST_Z21 -- Halpha luminosity function likelihood (Covelo-Paz+25 + MAGNIF),
 Zeus21-v2-native backbone. SELF-CONTAINED (no modeling_tools import inside the
 MontePython process): the Z21 backbone is the z21_step0B-certified duplication;
-the Halpha layer (A_Ha, logLHa_logSFR, LOGSFR_PIV=0.2, KAPPA_FID_LOG) is copied
+the Halpha layer (A_Ha, logLHa_logSFR, KAPPA_FID_LOG; pivots from the .data) is copied
 verbatim from modeling_tools; volume_quantities/gl_nodes copied verbatim.
 vs the retired v5 file: Q GONE, dsigma_MUV_dlogMh GONE (constant sigma_MUV),
 f_Ha kept (multiplies ONLY the SFR-stochasticity term). The dkappa Gaussian
 prior is SWITCHABLE (use_dkappa_prior) and OFF by default as of 2026-08-24; it
-was unconditional before. Data file, 8 columns:
-  z_eff  z_min  z_max  logL  dlogL  Phi  sigma  dset(1=CP25, 2=MAGNIF)
+was unconditional before. Data file, 9 columns (asymmetric errors, P2.9):
+  z_eff  z_min  z_max  logL  dlogL  Phi  sigma_plus  dset(1=CP25, 2=MAGNIF)  sigma_minus
 """
 import os
 import numpy as np
@@ -80,7 +80,7 @@ def tied_A_Ha_table(z, betainterp, dbetainterp, mag_zp, kappaUV, k_ha, k_1600, e
 
 
 def logLHa_logSFR(z, logsfr, A1, q, r, dkappa, pHa, kappa_log=41.10,
-                  logsfr_piv_ha=0.2, logsfr_piv_dust=1.0, z_piv=5.0):
+                  logsfr_piv_ha=1.0, logsfr_piv_dust=1.0, z_piv=5.0):
     """OBSERVED log10 L_Ha in erg/s: a power-law conversion about
     logsfr_piv_ha, minus dust. pHa = 1, dkappa = 0 recovers Kennicutt."""
     return (kappa_log + dkappa + logsfr_piv_ha + pHa * (logsfr - logsfr_piv_ha)

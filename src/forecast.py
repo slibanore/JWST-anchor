@@ -7,9 +7,9 @@ about what model is being forecast.
 Everything here is a pure function of a parameter dict: no zeus21 object is
 built, no chain is read. The notebooks supply the parameters.
 
-CONVENTIONS, matching config.py: the dust pivot is LOGSFR_PIV_DUST = 1.0, the
-Halpha pivot LOGSFR_PIV_HA = 0.2, the ratio pivot LOGSFR_PIV_RATIO = 0.6. They
-are different on purpose.
+CONVENTIONS, matching config.py: the Halpha pivot LOGSFR_PIV_HA and the dust
+pivot LOGSFR_PIV_DUST are both 1.0, the ratio pivot LOGSFR_PIV_RATIO = 0.6.
+Always read them from config, never write the numbers here.
 
 THREE INDEPENDENT REDSHIFT FREEZES, not interchangeable. oLIMpus evaluates this
 model over the full zeus21 grid, to z ~ 35, so every redshift trend must be safe

@@ -2,8 +2,7 @@
 
 Run from a notebook after the chain has converged:
 
-    import sys; sys.path.insert(0, REPO)
-    from dump_run import dump
+    from src.dump_run import dump
     dump(TAG, FLAGS)
 
 Writes analysis_JWSTanchor/dumps/<tag>/ containing everything needed to redo
@@ -46,7 +45,8 @@ def dump(tag, flags, out_root=None, n_keep=8000, seed=0):
                varying={k: list(v) for k, v in C.varying(flags).items()},
                fixed={k: list(v) for k, v in C.fixed(flags).items()},
                pinned_literals=C.pinned_literals(flags),
-               frozen_conventions=C.frozen_conventions())
+               # the same set the launch manifest records (config.write_manifest)
+               frozen_conventions=C.conventions_for('joint'))
     json.dump(cfg, open(f'{out}/config.json', 'w'), indent=1)
 
     # ---- 2. convergence, captured as text ------------------------------------
