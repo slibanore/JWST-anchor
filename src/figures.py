@@ -2509,29 +2509,61 @@ def fig_A_Ha(runs, zs=(4.5, 5.3, 6.3), out=None, n_draw=200):
     return fig
 
 
-def tab_convergence(runs):
-    """Gelman-Rubin per run, recomputed from the individual chain files."""
-    print(f'{"run":42s} {"N":>8s} {"ESS":>8s} {"max R-1":>9s} {"worst":>16s} status')
-    for r in runs:
-        files = sorted(glob.glob(f'{C.CHAIN_DIR}/{C.resolve_tag(r.tag)}/*__*.txt'))
-        per = [c for c in (np.loadtxt(f) for f in files) if len(c) > 100]
-        worst, wname = 0., ''
-        for n, j in r.cols.items():
-            if n in ('mult', 'mloglkl', 'sigma8', 'Omega_m'):
-                continue
-            m, v = [], []
-            for c in per:
-                w = c[:, 0] / c[:, 0].sum()
-                mu = float(np.average(c[:, j], weights=w))
-                m.append(mu)
-                v.append(float(np.average((c[:, j] - mu)**2, weights=w)))
-            W, B = np.mean(v), np.var(m, ddof=1)
-            R = abs(np.sqrt((W + B) / W) - 1.) if W > 0 else np.nan
-            if R > worst:
-                worst, wname = R, n
-        ess = float(r.chain[:, 0].sum()**2 / (r.chain[:, 0]**2).sum())
-        print(f'{r.label[:42]:42s} {len(r.chain):8d} {ess:8.0f} {worst:9.4f} '
-              f'{wname:>16s} {"PASS" if worst < 0.01 else "FAIL"}')
+def _sci(x):
+    """x as $a.b\\times10^{n}$, for the LaTeX tables."""
+    e = int(np.floor(np.log10(x)))
+    return f'${x / 10**e:.1f}\\times10^{{{e}}}$'
+
+
+def tab_runs(rows, tex=None):
+    """The run table of Paper I: one row per entry of config.PAPER_RUNS.
+
+    rows: (key, name, data, change, used), the text columns, written in LaTeX.
+    The numbers are computed here from the chains, each with its ONE
+    implementation:
+      N_par     len(config.varying(flags)), the sampled parameters;
+      max R-1   chains.mp_report, (W + B)/W - 1 with weighted chain moments
+                after the -lnL burn-in cut: the values the text quotes;
+      N_eff     the Kish effective sample size from the same report, an upper
+                bound (it ignores the autocorrelation of accepted points);
+      chi2/N    tab_chi2 at the best fit, summed over the FITTED points only
+                (out-of-sample rows, such as those above a bright-end cut, are
+                left out). It is NOT -2 lnL: the decrement likelihood keeps its
+                log-determinant (see tab_chi2).
+    mp_report and tab_chi2 print their full output for every run; that output
+    is the log behind each number of the table.
+    """
+    recs = []
+    for key, name, data, change, used in rows:
+        f = C.PAPER_RUNS[key]
+        tag = C.make_tag(f)
+        res = C.resolve_tag(tag)
+        print(f'\n{"=" * 30} {key}: {tag} {"=" * 30}')
+        rep = mt.mp_report(f'{C.CHAIN_DIR}/{res}/*__*.txt', f'{C.ANALYSIS_DIR}/{res}.param')
+        worst = max(rep['R1'], key=rep['R1'].get)
+        chi = tab_chi2(load_runs([tag]))[tag]
+        fit = [v for v in chi.values() if not v[1]]
+        recs.append(dict(name=name, data=data, change=change, used=used,
+                         npar=len(C.varying(f)), r1=rep['R1'][worst], worst=worst,
+                         ess=float(sum(rep['ess'])),
+                         chi2=sum(v[0] for v in fit), nfit=sum(v[2] for v in fit)))
+
+    print(f'\n{"run":14s}{"N_par":>6s}{"max R-1":>9s}  {"(param)":16s}{"N_eff":>9s}{"chi2":>8s}{"N_fit":>6s}')
+    for (key, *_), r in zip(rows, recs):
+        print(f'{key:14s}{r["npar"]:6d}{r["r1"]:9.4f}  ({r["worst"]:14s}){r["ess"]:9.0f}'
+              f'{r["chi2"]:8.1f}{r["nfit"]:6d}')
+    if tex:
+        with open(tex, 'w') as fh:
+            fh.write('\\begin{tabular}{llllcccc}\n\\hline\n')
+            fh.write('Run & Data & Change & Used in & $N_{\\rm par}$ & $\\max(R-1)$ & '
+                     '$N_{\\rm eff}$ & $\\chi^2/N_{\\rm fit}$ \\\\\n\\hline\n')
+            for r in recs:
+                fh.write(f'{r["name"]} & {r["data"]} & {r["change"]} & {r["used"]} & '
+                         f'{r["npar"]} & {r["r1"]:.4f} & {_sci(r["ess"])} & '
+                         f'{r["chi2"]:.1f}/{r["nfit"]} \\\\\n')
+            fh.write('\\hline\n\\end{tabular}\n')
+        print(f'\n-> {tex}')
+    return recs
 
 
 def tab_posterior(runs, tex=None):
@@ -2606,6 +2638,10 @@ def tab_chi2(runs, tex=None, at='best'):
     assert at in ('best', 'median'), at
     _dz = _dustz_of(runs)
     jw, hst, ha = uvlf_data('jwst', _dz), uvlf_data('hst', _dz), half_data()
+    # the PUBLISHED log L of each HaLF row (half_data converts it for cosmology):
+    # the module applies the run's bright-end cut, half_logl_max, on this column
+    ha_logl_raw = np.loadtxt(f'{C.DATA_DIR}/HaLF.txt')[:, 3]
+    assert len(ha_logl_raw) == len(ha), 'HaLF.txt and half_data() differ in rows'
     # the Halpha block needs the line sector; the UV block needs the backbone.
     # Both are asked of the RUN rather than of its flags, because a pinned
     # parameter is available to the model even though it was never sampled.
@@ -2652,14 +2688,27 @@ def tab_chi2(runs, tex=None, at='best'):
                 rec[_key(f'{DSET_UV[dset]} z={ze:g}')] = (float(c2), pred,
                                                           int(s.sum()))
         if all(r.has(p) for p in HA_PARS) and _dust(r):
+            # Rows above the run's bright-end cut were NOT in its likelihood: they
+            # are predictions, reported on their own starred row. With the default
+            # cut (= LOGL_MAX, the file's own) nothing is split and the labels
+            # are unchanged. Inclusive cut on the published log L, as in the module.
+            # .get: a manifest written before the flag existed means the run used
+            # its default, LOGL_MAX (the rule in config.run_guard)
+            cut = float(r.flags.get('half_logl_max', C.LOGL_MAX))
             for z1, z2, dset, ze in sorted({(x[1], x[2], int(x[7]), x[0])
                                             for x in ha}):
                 s = (ha[:, 1] == z1) & (ha[:, 2] == z2) & (ha[:, 7] == dset)
                 pred = not _fitted(r, 'HaLF_JWST_Z21', dset)
-                c2 = sum(mz.barlow_chi2(phi_half(r, z1, z2, q[3], q[4], row),
-                                        q[5], q[6], q[8]) for q in ha[s])
-                rec[_key(f'{DSET_HA[dset]} z={ze:g}')] = (float(c2), pred,
-                                                          int(s.sum()))
+                for above in (False, True):
+                    ss = s & ((ha_logl_raw > cut + 1e-9) == above)
+                    if not ss.any():
+                        continue
+                    c2 = sum(mz.barlow_chi2(phi_half(r, z1, z2, q[3], q[4], row),
+                                            q[5], q[6], q[8]) for q in ha[ss])
+                    lab = f'{DSET_HA[dset]} z={ze:g}'
+                    if cut < C.LOGL_MAX:
+                        lab += f' (above {cut:g})' if above else f' (below {cut:g})'
+                    rec[_key(lab)] = (float(c2), pred or above, int(ss.sum()))
         out[r.tag] = rec
 
     # chi2 ALONE MEANS NOTHING. Printed with n, and with the deviation in units
@@ -2720,11 +2769,12 @@ def tab_chi2(runs, tex=None, at='best'):
         out[r.tag][lab] = (c2, not _fitted(r, 'BalmerDec_JWST_Z21', None), len(z))
         keys = keys + [lab] if lab not in keys else keys
 
-    print(f'{"dataset":26s}{"n":>4s}' +
+    wk = max(26, max(len(k) for k in keys) + 1)      # the split HaLF labels are longer
+    print(f'{"dataset":{wk}s}{"n":>4s}' +
           ''.join(f'{r.label[:22]:>26s}' for r in runs))
     for k in keys:
         n_k = next((out[r.tag][k][2] for r in runs if k in out[r.tag]), 0)
-        line = f'{k:26s}{n_k:4d}'
+        line = f'{k:{wk}s}{n_k:4d}'
         for r in runs:
             v = out[r.tag].get(k)
             if v is None:

@@ -435,6 +435,12 @@ class Flags:
     #   magnitude MORE dust than Bouwens+14 at z = 8 and their own binned value.
     #   A function of z and M_UV only, so it applies to EVERY dataset at a given
     #   z, HST z = 9-10 included. Tag token 'dustC'.
+    hst_cullen: bool = False   # HST-ONLY runs: keep the Cullen+24 beta above z = 8.
+    #   A run without the JWST UV LF is normalised to the Bouwens+14 beta held at
+    #   z = 8 (what was known before JWST). True keeps dust_cullen there instead,
+    #   to test whether the HST-alone sigma(z) depends on the z > 8 undusting
+    #   (paper App. B). Normalised False wherever it cannot act (JWST UV LF in, or
+    #   no Cullen beta at all). No token of its own: it acts through 'dustC'.
     aha_tie: str = ''          # '' fits A_Ha; 'C00' or 'eq' TIES it to A_UV
     #   (see AHA_TIE). A test of the fitted dust law (paper App. C): A1_dust,
     #   q_dust and r_dust leave the vector, the A1 anchor goes with them, and
@@ -546,8 +552,9 @@ class Flags:
             # token is always present and every tag follows one grammar.
             force['lens_uvlf'] = False
             # HST alone = what was known before JWST: the Bouwens+14 beta held
-            # at z = 8, not the JWST slopes
-            force['dust_cullen'] = False
+            # at z = 8, not the JWST slopes -- unless hst_cullen asks for them
+            if not self.hst_cullen:
+                force['dust_cullen'] = False
         if self.sector == 'halpha':               # no UVLF data in this run
             force.update(lens_uvlf=True, jwst_uvlf=True, hst_uvlf=True,
                          sigma_break=0.0)
@@ -587,6 +594,10 @@ class Flags:
         # Halpha run inherits both from its source's tag, above)
         if not self.dustz and self.dust_cullen:
             object.__setattr__(self, 'dust_cullen', False)
+        # hst_cullen acts only on an HST-only run that keeps the Cullen beta:
+        # elsewhere it is normalised away, so it never splits one run in two
+        if self.hst_cullen and (self.jwst_uvlf or not self.dust_cullen):
+            object.__setattr__(self, 'hst_cullen', False)
 
 
 def growth_token(f: Flags) -> list:
@@ -1005,6 +1016,9 @@ BASELINE_JOINT = Flags(sector='joint', hst_uvlf=True, jwst_uvlf=True,
 PAPER_RUNS = {
     'uvlf':        BASELINE_UVLF,
     'uvlf_hst':    replace(BASELINE_UVLF, jwst_uvlf=False),
+    # App. B: the z > 8 undusting swapped in each UV run
+    'uvlf_noC':    replace(BASELINE_UVLF, dust_cullen=False),       # Bouwens+14 beta held at z = 8
+    'uvlf_hst_C':  replace(BASELINE_UVLF, jwst_uvlf=False, hst_cullen=True),   # HST alone, Cullen beta
     'halpha':      BASELINE_HALPHA,
     'halpha_natt': replace(BASELINE_HALPHA, fix_natt=False),
     'halpha_C00':  replace(BASELINE_HALPHA, aha_tie='C00'),

@@ -1591,6 +1591,15 @@ def test_dust_cullen_flag():
     assert not hst.dust_cullen and 'dustC' not in C.make_tag(hst).split('_')
     assert not C.Flags(sector='uvlf', dustz=True, jwst_uvlf=False, dust_cullen=True).dust_cullen
     assert not C.Flags(sector='uvlf', dustz=True, dust_cullen=False).dust_cullen
+    # hst_cullen (App. B): an HST-only run that KEEPS the Cullen beta, with its own tag;
+    # normalised away wherever it cannot act, so it never splits one run in two
+    hc = C.Flags(sector='uvlf', dustz=True, jwst_uvlf=False, hst_cullen=True)
+    assert hc.dust_cullen and 'dustC' in C.make_tag(hc).split('_')
+    assert C.make_tag(hc) != C.make_tag(hst)
+    assert not C.Flags(sector='uvlf', dustz=True, hst_cullen=True).hst_cullen
+    assert not C.Flags(sector='uvlf', dustz=False, jwst_uvlf=False, hst_cullen=True).hst_cullen
+    assert C.make_tag(C.PAPER_RUNS['uvlf_hst_C']) == 'uvlf_hstonly_nolensUV_dsigacc_dustz_dustC'
+    assert C.make_tag(C.PAPER_RUNS['uvlf_noC']) == 'uvlf_nolensUV_dsigacc_dustz'
     h = C.Flags(sector='halpha', backbone_from=C.make_tag(f))
     assert h.dustz and h.dust_cullen
     hb = C.Flags(sector='halpha', backbone_from='uvlf_nolensUV_dsigacc_dustz')
