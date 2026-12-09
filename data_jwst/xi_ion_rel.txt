@@ -8,3 +8,6 @@
 0.000    0.15    28.17    4.0   10.0  nan    -18.0  M     1    spec 2412.01358  OK  # Llerena+25 Sec. 4.2, all z; M_UV DUST-CORRECTED; sample complete for M_UV <~ -18, z <~ 7 (Sec. 3.4)
 0.000    0.16    28.49    5.0   7.0   nan    -18.0  M     1    spec 2412.01358  OK  # Llerena+25 Table 1, z = 5-7 bin (median z 5.79, 366 galaxies); same caveats
 0.07     0.000   25.05    3.9   8.9   nan    nan    z     2    line 2310.01112  OK  # Simmonds+24a xi_ion,0(z) of the ELGs, as typed in xi_ion_literature_z4-7.ipynb (RELATIONS); not re-read here: CHECK
+0.000    -0.02   24.89    4.0   5.0   nan    -16.0  M     2    mass 2409.01286  OK  # Simmonds+24b Table D1 (MNRAS), star-forming, 4<z<=5; observed M_UV (their Table 2); Mhi = their UV completeness; read 2026-12-07
+0.000    -0.05   24.32    5.0   6.0   nan    -16.0  M     2    mass 2409.01286  OK  # Simmonds+24b Table D1 (MNRAS), star-forming, 5<z<=6; same caveats; read 2026-12-07
+0.000    0.03    25.96    3.0   7.0   -23.0  -18.1  M     2    uv   2211.12548  OK  # Prieto-Lyon+23 Sec. 4.1: 0.03(M_UV+20)+25.36 (Table 1 prints 25.33); xi(1-f_esc); median z 4.02; fit M_UV<-18.1; sample -23<M_UV<-15.5; read 2026-12-07
