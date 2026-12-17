@@ -951,8 +951,28 @@ def fig_epsstar(runs, zs=(5., 8., 11.), out=None, n_draw=120):
     return fig
 
 
+# Bregou, Boylan-Kolchin & Munoz 2026 (arXiv:2612.15678), Eq. 14 at the pivot mass 10^11 Msun:
+#     sigma_UV(z) = max[ min(sigma_UV), sigma_UV,0 + dsigma_UV/dz (z - 8) ]      [mag]
+# the scatter of M_UV at fixed halo mass, i.e. the quantity of our sigma~_MUV(z), fitted to the
+# UV LFs we fit (Bouwens+21 at z = 4-8, Donnan+24 at z = 9-12.5; their Sec. 2.3).
+# Only their over-parameterized model is drawn: all 14 parameters free, i.e. the star formation
+# efficiency (alpha, beta, M_c, epsilon_* and their four redshift slopes), the scatter (sigma_UV,0,
+# dsigma_UV/dz, dsigma_UV/dlog10 M_h, min(sigma_UV)) and the dust (C_0, C_1).
+# Values: (median, +error, -error) of their Table B1 (median and 1 sigma). The halo-mass slope is
+# 0.00 +0.25 -0.27 about 10^11 Msun, so at the pivot mass it does not enter.
+BREGOU26_Z_PIV = 8.
+BREGOU26 = dict(s0=(0.40, 0.20, 0.21),        # sigma_UV,0
+                dsdz=(0.35, 0.09, 0.11),      # dsigma_UV/dz
+                smin=(0.70, 0.11, 0.12),      # min(sigma_UV)
+                label=('Bregou+26, general model'))
+
+# Nikolic, Mesinger & Murray 2026 (arXiv:2611.18850), Fig. 13: total scatter of M_UV at fixed halo
+# mass (10^10.8 Msun), from UV LFs at z = 8-12 and clustering at z = 6-10.5. The band of the figure
+# is a posterior, not a formula; the one number they quote is at z = 10: (z, median, +error, -error).
+NIKOLIC26 = (10., 1.36, 0.36, 0.39)
+
 def fig_sigma_muv(runs, zg=None, out=None, n_draw=200, width=None, fs=None, xlim=None,
-                  band_pct=(16., 84.)):
+                  band_pct=(16., 84.), bregou=True, nickolic=True):
     """sigma_MUV(z), per draw, through mz.sigma_MUV_of_z.
 
     The form is read from the RUN's manifest via sigma_keys and evaluated by the
@@ -966,6 +986,14 @@ def fig_sigma_muv(runs, zg=None, out=None, n_draw=200, width=None, fs=None, xlim
     extrapolation of a growth the HST data do not measure. Solid = the growth
     parameter was sampled, dashed = held. Sizes from PAPER; the line styles are
     explained in the caption, not in a title.
+
+    bregou=True adds the sigma_UV(z) of the over-parameterized model of Bregou+26
+    (grey), over the redshifts of the UV LFs they fit, which are ours (z = 4 to
+    C.z_uvlf_max()): the curve at the median parameters of their Table B1, and a
+    band from the quoted errors. The errors of sigma_UV,0 and of the slope are
+    added in quadrature on the rising branch (no covariance is published), those
+    of min(sigma_UV) hold on the floor, and each edge of the band is the larger
+    of the two branches, as the curve is.
 
     ylim is left free: sigma(12.5) reaches ~2 under the fitted accretion form,
     so a fixed ceiling clips the upper percentile.
@@ -991,22 +1019,39 @@ def fig_sigma_muv(runs, zg=None, out=None, n_draw=200, width=None, fs=None, xlim
                               z_freeze=C.z_uvlf_max())
             for i in r.sample(n_draw)])
         lo, hi = np.percentile(cur, list(band_pct), axis=0)
-        ax.fill_between(zr, lo, hi, color=r.color, alpha=0.25, lw=0)
+        ax.fill_between(zr, lo, hi, color=r.color, alpha=0.3, lw=0, zorder=2)
         ax.plot(zr, np.median(cur, axis=0), color=r.color, lw=PAPER['lw'],
-                ls='-' if r.has(grow) else '--', label=r.label)
-    ax.axvline(C.z_uvlf_max(), color='0.6', lw=PAPER['spine_w'], ls=':', zorder=0)
+                ls='-' if r.has(grow) else '--', label=r.label, zorder= 2)
+    if bregou:
+        (b0, b0p, b0m), (bs, bsp, bsm), (bf, bfp, bfm) = (BREGOU26[k] for k in ('s0', 'dsdz', 'smin'))
+        zb = np.linspace(4., C.z_uvlf_max(), 200)
+        dz = zb - BREGOU26_Z_PIV
+        lin = b0 + bs * dz                                         # rising branch of Eq. 14
+        up = np.hypot(b0p, dz * np.where(dz > 0., bsp, bsm))       # its +error and -error
+        dn = np.hypot(b0m, dz * np.where(dz > 0., bsm, bsp))
+        ax.fill_between(zb, np.maximum(bf - bfm, lin - dn), np.maximum(bf + bfp, lin + up),
+                        color='k', alpha=0.1, lw=0, zorder=0)
+        ax.plot(zb, np.maximum(bf, lin), color='k', lw=0.3 * PAPER['lw'], ls='-.',
+                label=BREGOU26['label'], zorder=0)
+
+    if nickolic:
+        zn, sn, snp, snm = NIKOLIC26
+        ax.errorbar([zn], [sn], yerr=[[snm], [snp]], fmt='s', ms=3., color='0.35', mfc='white',
+                    elinewidth=0.85 * PAPER['lw'], capsize=1.5, label="Nikoli\\'c+26", zorder=2)
+        
+    ax.axvline(C.z_uvlf_max(), color='0.6', lw=PAPER['spine_w'], ls=':', zorder=2)
     ax.set_xlabel('$z$', fontsize=fs, labelpad=1.)
     ax.set_ylabel(r'$\tilde\sigma_{M_{\rm UV}}(z)$ [mag]', fontsize=fs, labelpad=1.5)
     ax.set_ylim(bottom=0.)
     _ticks(ax, fs)
-    ax.legend(fontsize=fs - 0.5, frameon=False, loc='upper left', handlelength=1.6)
+    ax.legend(fontsize=fs - 0.5, frameon=False, loc='upper left', handlelength=1.6,
+              labelspacing=0.3)
     fig.subplots_adjust(left=0.13, right=0.98, top=0.98, bottom=0.15)
     if xlim:
         ax.set_xlim(*xlim)
     if out:
         fig.savefig(out, dpi=PAPER['dpi'], bbox_inches='tight', pad_inches=0.015)
     return fig
-
 
 # ==========================================================================
 # 6. Figures -- data space
