@@ -1,6 +1,6 @@
-# A JWST-anchored model of galaxies at cosmic dawn
+# A unified galaxy model for UV and H$\alpha$ emission at z>4 from JWST to Roman and SPHEREx
 
-Code, data and posterior chains for **Libanore et al. (2026)**, arXiv:[XXXX.XXXXX](https://arxiv.org/abs/XXXX.XXXXX) <!-- TODO: arXiv link -->.
+Code, data and posterior chains for **Libanore et al. (2026)**, arXiv:[2612.XXXXX](https://arxiv.org/abs/XXXX.XXXXX) <!-- TODO: arXiv link -->.
 
 The model connects star formation in dark-matter halos to three JWST-era observables at $4 \lesssim z \lesssim 12.5$: the rest-UV luminosity function, the H&alpha; luminosity function and the Balmer decrement of individual galaxies. It is calibrated with MontePython at fixed Planck 2018 cosmology. Its star-formation backbone is written in the conventions of [zeus21](https://github.com/JulianBMunoz/Zeus21), so a posterior draw can be passed unmodified to zeus21 and [oLIMpus](https://github.com/slibanore/oLIMpus). The repository also contains the two forecasts of the paper: the UV luminosity function from Roman imaging, and the H&alpha; intensity-mapping power spectrum from SPHEREx.
 
