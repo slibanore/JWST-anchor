@@ -1,18 +1,19 @@
 """
 tests/test_conventions.py -- the conventions everything downstream assumes.
 
-Pure: no CLASS, no MontePython, no chains, no data files. Runs in under a
-second, so it can be the first thing anyone runs on a fresh clone.
+No CLASS, no MontePython run, no chains. The checks on the likelihood modules
+run when likelihoods_jwst/ is present, those on the UV beta table once notebook
+02 has installed it. Runs in about a second, so it can be the first thing
+anyone runs on a fresh clone.
 
     pytest tests/test_conventions.py -v
     python tests/test_conventions.py
 
 Every check here guards against a mistake that raises no error: a constant
-defined twice with two values; a
-switchable parameter that stayed in `use_nuisance` after leaving the .param
-file; the doublet factor applied to the wrong oxygen line; f_Halpha moved
-between the variance and the standard deviation. Each produces plausible,
-wrong numbers.
+defined twice with two values; a switchable parameter that stays in
+`use_nuisance` after leaving the .param file; the doublet factor applied to the
+wrong oxygen line; f_Halpha moved between the variance and the standard
+deviation. Each produces plausible, wrong numbers.
 """
 import os
 import re
@@ -44,8 +45,8 @@ def test_constants_have_one_definition():
 
 
 def test_all_z_trends_share_one_pivot():
-    """alpha2, beta1, Z2, a2, b2 and dsigma/dz all pivot at z = 5. A parameter
-    fitted at one pivot and evaluated at another is silently wrong."""
+    """r_dust, beta1, Z2, a2, b2 and the sigma(z) growth all pivot at z = 5. A
+    parameter fitted at one pivot and evaluated at another is silently wrong."""
     assert C.Z_PIV == 5.0
     assert mz.R3R2_Z_PIV == C.Z_PIV
 
@@ -122,9 +123,10 @@ def test_likelihood_data_constants_match_config():
                 # strip an inline comment: the .data format allows one, and
                 # several of these constants carry the reason for their value
                 got = float(val.split('#')[0].strip())
-                  # RELATIVE tolerance: an absolute one would accept ANY
-                  # kappaUV ~ 1e-28
-                assert np.isclose(got, want[key], rtol=1e-9, atol=0.), (                    f'{name}.data: {key} = {got} but config has {want[key]}')
+                # RELATIVE tolerance: an absolute one would accept ANY
+                # kappaUV ~ 1e-28
+                assert np.isclose(got, want[key], rtol=1e-9, atol=0.), (
+                    f'{name}.data: {key} = {got} but config has {want[key]}')
                 seen.setdefault(key, []).append(name)
     for key in ('salpeter_shift', 'sfe_z_piv', 'frac_err', 'sigma_logsfr'):
         assert key in seen, f'{key} not found in any .data file'
@@ -167,9 +169,9 @@ def test_param_declares_everything_fixed():
     rewrite and the run dies at launch.
 
     This checks launch.declared_block's OUTPUT, not the source text, so that a
-    rewording of the expression is not reported as a missing declaration. The function is lifted
-    from source rather than imported because launch pulls in CLASS, and these
-    suites must run on a fresh clone.
+    rewording of the expression is not reported as a missing declaration. The
+    function is lifted from the source rather than imported, so that this suite
+    runs on a fresh clone without the plotting stack.
     """
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     blk = _fn_from_source(os.path.join(root, 'src', 'launch.py'),
@@ -279,24 +281,21 @@ def test_hst_zmin_removed():
                 assert 'zmin' not in open(p_).read(), f'{name}/{f}'
 
 
-def test_beta_extrapolation_matches_the_table():
-    """The z > 8 undusting continues the SAME relation: beta(-19.5) with the
-    blueing rate of the last tabulated interval, dbeta/dMUV held at its z = 8
-    value. Both are read from the data file, so this test pins the arithmetic
-    rather than a hardcoded number. Independent check: at MUV = -19.5 it gives
-    beta = -2.21 to -2.49 over z = 9-12.5, bracketing the median beta = -2.2
-    measured for JADES z ~ 9-12 dropouts."""
-    f = os.path.join(C.MP_DIR, 'data', 'UVLF', 'Beta_parameters.txt')
-    if not os.path.exists(f):
+def test_beta_is_held_above_the_table():
+    """Above the end of the Bouwens+14 beta tabulation (z = 8), dustz=True holds
+    beta at its z = 8 value and dustz=False applies no correction ('cullen' is
+    checked in test_cullen_undusting_is_one_relation). The correction vanishes
+    where beta crosses the Overzier zero point, beta = -2.303."""
+    tab = _beta_tables()
+    if tab is None:
         return
-    b = np.loadtxt(f, unpack=True)
-    zmax = float(b[0][-1])
-    dbdz = float((b[1][-1] - b[1][-2]) / (b[0][-1] - b[0][-2]))
+    zmax = tab[2]
     assert abs(zmax - 8.0) < 1e-9, 'the tabulation no longer ends at z = 8'
-    assert dbdz < 0, 'beta must get BLUER with redshift'
-    for z, want in ((9.0, -2.21), (12.5, -2.49)):
-        assert abs((b[1][-1] + dbdz * (z - zmax)) - want) < 0.02, z
-    # the correction must VANISH where beta crosses the Overzier zero point
+    fig = _figures_auv()
+    for M in (-22.0, -20.0, -19.2, -18.0):
+        for z in (8.5, 9.0, 12.5):
+            assert fig(z, M, True) == fig(zmax, M, True), (z, M)
+            assert fig(z, M, False) == 0.0, (z, M)
     A0 = -(4.54 + 0.2 * np.log(10) * (2.07**2) * (0.34**2)) / 2.07
     assert abs(A0 + 2.303) < 0.002, 'the A_UV zero point moved'
 
@@ -366,10 +365,10 @@ def test_error_floors_are_declared_and_lensed_is_larger():
     they get a larger floor.
 
     ARITHMETIC. Half the median GLIMPSE model-to-model spread is 0.09 dex, which
-    as a FRACTIONAL error is ln(10) * 0.09 = 0.21, i.e. 21 per cent. 21 per cent rounds to the blank-field floor, so 0.30
-    is a deliberate round-UP covering the two lensed sets whose magnification
-    systematic is not quantified at all, and must be described as such rather
-    than as "measured"."""
+    as a FRACTIONAL error is ln(10) * 0.09 = 0.21, i.e. 21 per cent. That rounds
+    to the blank-field floor, so 0.30 is a deliberate round-UP covering the two
+    lensed sets whose magnification systematic is not quantified at all, and
+    must be described as such rather than as "measured"."""
     assert C.MIN_ERROR_LENSED > C.MIN_ERROR
     assert 0.25 <= C.MIN_ERROR_LENSED <= 0.35, 'lensed floor moved off its motivation'
     root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -411,12 +410,11 @@ def test_one_class_configuration():
 
 def test_parameter_tables_are_not_duplicated():
     """chains.write_param_file emits the backbone block from chains.ASTRO_PARS
-    while the manifest records config.BACKBONE_PARS. When those were two
-    separate dicts, a prior changed in config silently did not reach the .param
-    file -- the local Halpha table still held A_piv at (-2, 4) long after the box
-    had been widened and then replaced. They must be the same object."""
-    # chains.py no longer imports classy, but its other imports (matplotlib,
-    # scipy) may be missing in a bare environment: check the source then.
+    while the manifest records config.BACKBONE_PARS. They must be the same
+    object: with two dicts, a prior changed in config would silently not reach
+    the .param file."""
+    # chains.py imports matplotlib and scipy, which a bare environment may lack:
+    # check the source then.
     try:
         import src.chains as mt
         assert mt.ASTRO_PARS is C.BACKBONE_PARS
@@ -433,9 +431,10 @@ def test_bbn_prior_not_declared():
     """The GALLUMI BBN prior on omega_b is removed: with cosmology fixed it is a
     constant offset that made the reported UVLF chi2 not purely a UVLF statistic.
 
-    The term lived in two places: hardcoded in the GALLUMI likelihood source and
-    declared as `omegab_BBN*` in the .data. Notebook 02's strip_bbn() edits the
-    sources; this test verifies the result in both places.
+    In the GALLUMI originals the term is in two places: hardcoded in the
+    likelihood source and declared as `omegab_BBN*` in the .data. Notebook 02's
+    strip_bbn() edits the sources; this test verifies the result in both
+    places.
     """
     root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         'likelihoods_jwst')
@@ -480,10 +479,8 @@ def test_direct_ratio_relations_are_linear_and_pivoted():
     d_z = mz.r3_direct(C.LOGSFR_PIV_RATIO, 6.0, *a) - a[0]
     assert abs(d_sfr - a[1]) < 1e-12 and abs(d_z - a[2]) < 1e-12
     # aq is part of R3 and is applied INSIDE r3_direct, never added by each
-    # caller -- figures appended `aq * u**2` to the
-    # return value while forecast wrote the quadratic inline -- so log R3 had
-    # two implementations. aq defaults to 0, which is what keeps the linear
-    # checks above meaningful.
+    # caller, so log R3 has one implementation. aq defaults to 0, which is what
+    # keeps the linear checks above meaningful.
     aq, u = -0.037, 1.5 - C.LOGSFR_PIV_RATIO
     assert abs(mz.r3_direct(1.5, C.Z_PIV, *a, aq)
                - (mz.r3_direct(1.5, C.Z_PIV, *a) + aq * u**2)) < 1e-12
@@ -559,26 +556,24 @@ def test_install_writes_every_switch_each_module_reads():
     """launch.install writes the .data switches inside branches keyed on the
     module NAME. A switch in the wrong branch is written for some modules and
     not others, and the module that misses it silently keeps the committed
-    default. That is how a pinned Halpha run evaluated an inherited sigma(z)
-    slope linearly from z = 5 instead of one-sided above z = 8.
+    default (e.g. a pinned Halpha run would evaluate an inherited sigma(z) slope
+    without the break of its source).
 
-    Checking that the string appears somewhere in install() is not enough --
-    it does, in the wrong branch. So RUN install() against a recording stub and
-    look at what each module would actually receive.
+    Checking that the string appears somewhere in install() is not enough: it
+    can appear in the wrong branch. So RUN install() against a recording stub
+    and look at what each module would actually receive.
     """
     try:
         import src.launch as L
     except ImportError:
-        return                    # launch imports chains, which needs classy
+        return                    # launch imports chains, which needs matplotlib
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     lik = os.path.join(root, 'likelihoods_jwst')
     if not os.path.isdir(lik):
         return
-    # An EXEMPTION list, not a whitelist. A whitelist cannot see a switch
-    # nobody remembered to add: use_row_sigma was read by BalmerDec, written by
-    # nothing, and invisible here, so turning on dec_tsujita swapped the data
-    # file and silently kept the flat error rule. Everything a module reads is
-    # now checked unless it is exempted deliberately.
+    # An EXEMPTION list, not a whitelist: a whitelist cannot see a switch nobody
+    # remembered to add. Everything a module reads is checked unless it is
+    # exempted deliberately.
     EXEMPT = {
         # genuine zeus21 / Sheth-Tormen constants, which config does not own
         'c', 'MpcToKm', 'yrTos', 'AST', 'aST', 'pST', 'deltaST', 'z_max_pk',
@@ -599,9 +594,9 @@ def test_install_writes_every_switch_each_module_reads():
     def rec(rootdir, name, key, value):
         written.setdefault(name, set()).add(key)
 
-    # stub EVERY filesystem call install() makes. Stubbing only some of them
-    # made this test skip silently on a machine without the data tree -- it
-    # reported PASS while checking nothing, which is worse than failing.
+    # stub EVERY filesystem call install() makes: with some left live, the test
+    # would skip silently on a machine without the data tree, reporting PASS
+    # while checking nothing.
     L._set_attr = rec
     L.shutil.copytree = lambda *a, **k: None
     L.shutil.copy = lambda *a, **k: None
@@ -610,7 +605,6 @@ def test_install_writes_every_switch_each_module_reads():
     # manifest is readable, and faking it makes json.load fail on a file that
     # is not there. copytree is stubbed, so a missing module is harmless.
     try:
-
         cases = [C.Flags(sector='halpha'), C.Flags(sector='halpha', aha_tie='C00'),
                  C.Flags(sector='uvlf', dsig=True, dustz=True, dust_cullen=True)]
         for _m in C.SIGMA_Z_MODELS:
@@ -745,10 +739,9 @@ def test_dust_scatter_is_truncated_at_zero():
 def test_A_Ha_floor_and_pivot():
     """A_Ha = max(0, A1 + q (logSFR - 1) + r (z - 5)), pivoted at logSFR = 1.
 
-    The pivot is the whole point. Defined at logSFR = 0.2 (v1-v4) the
-    normalisation could run negative at no cost; reparametrised to the threshold
-    position (v5-v6) that position could roam above the data. Here A1 IS the
-    attenuation where dust acts, and it is bounded positive."""
+    The pivot is the whole point: A1 IS the attenuation where dust acts, and it
+    is bounded positive. At a pivot where the fitted attenuation is ~0
+    (logSFR ~ 0.2) the normalisation could run negative at no likelihood cost."""
     A1, q, r = 0.47, 0.83, 0.0
     assert abs(mz.A_Ha(5., C.LOGSFR_PIV_DUST, A1, q, r) - A1) < 1e-12, (
         'A1 must be the attenuation AT the pivot')
@@ -860,8 +853,7 @@ def test_irrelevant_flags_are_normalized():
 
 def test_tags_are_unique_per_configuration():
     """A tag is a COMPLETE description of the configuration: two runs may share
-    a tag only if they share every flag. Chains once landed in one folder under
-    a reused tag with different data selections."""
+    a tag only if they share every flag."""
     seen = {}
     for f in CONFIGS:
         t = C.make_tag(f)
@@ -888,14 +880,12 @@ def test_sampled_and_fixed_are_disjoint():
 def test_switchable_parameters_leave_the_vector():
     """Disabled parameters are REMOVED, not fixed at zero, so no prior volume is
     spent on them and the proposal covariance is dimensioned correctly.
- 
-    The sigma(z) half is written over BOTH models because the growth parameter
-    is now NAMED BY the model: 'acc' declares sigma_acc, 'broken' declares
-    dsigma_MUV_dz. Pinning the literal 'dsigma_MUV_dz' is what made this test
-    fail the moment 'acc' became the default -- correctly, but for the wrong
-    reason: a test that names one model cannot see the failure that matters,
-    which is use_nuisance handing MontePython a name the .param file never
-    declares. That is what the 'other not in' and use_nuisance assertions are.
+
+    The sigma(z) half runs over BOTH models, because the growth parameter is
+    NAMED BY the model ('acc' declares sigma_acc, 'broken' dsigma_MUV_dz). The
+    failure that matters is use_nuisance handing MontePython a name the .param
+    file never declares: the 'other not in' and use_nuisance assertions check
+    it.
     """
     on, off = C.Flags(sector='joint'), C.Flags(sector='joint', rdust=False, b1=False)
     assert 'r_dust' in C.varying(on), 'r_dust must be sampled when rdust=True'
@@ -904,7 +894,7 @@ def test_switchable_parameters_leave_the_vector():
     assert 'beta1' not in C.varying(off), 'b1=False must REMOVE beta1'
     assert len(C.varying(off)) == len(C.varying(on)) - 2, (
         'two flags off must drop exactly two parameters, not fix them at zero')
- 
+
     base = dict(sector='uvlf', lens_uvlf=False, dustz=True)
     for model in C.SIGMA_Z_MODELS:
         want = C.sigma_z_name(model)
@@ -932,20 +922,16 @@ def test_switchable_parameters_leave_the_vector():
 
 def test_halpha_tag_records_which_backbone_it_is_pinned_to():
     """A pinned halpha run inherits its sigma(z) form from the SOURCE, so two
-    runs pinned to different backbones are different runs -- and used to share
-    the tag `halpha_aha`, because the halpha branch of make_tag ignored
-    backbone_from entirely. Only run_guard's flags-vs-manifest check stood
-    between the accretion-form run and the broken-form chain already on disk.
- 
+    runs pinned to different backbones are different runs and must not share a
+    tag.
+
     growth_token reads the token off the source TAG, a pure string operation,
     so make_tag stays a pure function of Flags -- fixed() would have to open
     the source manifest, which make_tag must never do."""
     import dataclasses as _dc
     # FROM THE BASELINE, not a hand-built Flags, and asserting on the growth
-    # TOKEN rather than on the whole tag string. Three hard-coded tags here
-    # ('halpha_dsigacc_aha' and friends) went stale the moment dec_tsujita
-    # defaulted to True and make_tag began appending '_tsu', and this test then
-    # failed on its own literals rather than on anything make_tag did.
+    # TOKEN rather than on the whole tag string, so that the test does not
+    # depend on the other tokens.
     SRC = {'uvlf_nolensUV_dsigacc_dustz':    'dsigacc',
            'uvlf_nolensUV_dsigB8_dustz':     'dsigB8',
            'uvlf_nolensUV_dsigacc0.5_dustz': 'dsigacc0.5',
@@ -974,15 +960,14 @@ def test_halpha_tag_records_which_backbone_it_is_pinned_to():
                               backbone_from='uvlf_nolensUV_dsigacc_dustz'))
     finally:
         _C.source_has_par = _saved
- 
- 
+
+
 def test_use_nuisance_names_the_pinned_growth_parameter():
-    """use_nuisance took the growth parameter's NAME from this run's
-    sigma_z_model. On a pinned halpha run that field is the class default and
-    says nothing about the source, so a run pinned to a broken-form backbone
-    declared dsigma_MUV_dz in the .param and named sigma_acc -- leaving a
-    declared parameter claimed by no likelihood.
- 
+    """On a pinned halpha run, use_nuisance must take the growth parameter's
+    NAME from the SOURCE, not from this run's sigma_z_model, which there is the
+    class default and says nothing about the source. Otherwise a run pinned to
+    a broken-form backbone would declare dsigma_MUV_dz and name sigma_acc.
+
     MontePython errors when use_nuisance names something the .param lacks, and
     silently carries a declared parameter no likelihood claims. The first is
     loud, the second is not, which is why this is asserted both ways."""
@@ -1021,9 +1006,9 @@ def test_halpha_backbone_is_fixed_by_default():
 
 
 def test_lensing_switches_are_independent():
-    """The variant suite found the lensed UVLF redundant but the lensed HaLF
-    (MAGNIF) NOT redundant, so the fiducial needs UVLF-lensing off with MAGNIF
-    on -- a configuration a single switch cannot express."""
+    """The fiducial drops the lensed UV LF and keeps the lensed HaLF (MAGNIF),
+    for coverage (see config.Flags): a configuration a single switch cannot
+    express."""
     f = C.Flags(sector='joint', lens_uvlf=False, lens_half=True)
     ids = C.dataset_ids(f)
     assert ids['UVLF_JWST_ST_Z21'] == [1]
@@ -1068,8 +1053,8 @@ def test_priors_are_not_binding_by_construction():
 # The three modules below are DUPLICATED on purpose: the likelihoods run inside
 # the MontePython process and cannot import this package. Duplication is the
 # right call there and the wrong one everywhere else, so each of these tests
-# pins the copies together numerically rather than trusting that they were kept
-# in step by hand. Every one of them was, in fact, out of step somewhere.
+# pins the copies together numerically rather than trusting that they are kept
+# in step by hand.
 
 def _fn_from_source(path, name, extra=None):
     """Lift one module-level function out of a file and make it callable.
@@ -1106,8 +1091,8 @@ def _lik_root():
 
 
 def test_one_attenuation_law():
-    """A_Ha is written out in four places: src/model.py and both likelihoods
-    (plus src/forecast.py, which now delegates to model). They must agree at
+    """A_Ha is written out in three places: src/model.py and both likelihoods
+    (src/forecast.py delegates to model). They must agree at
     every (z, logSFR), INCLUDING above the freeze redshift, where model.A_Ha
     takes an explicit freeze_z and the likelihoods -- which only ever see data
     inside the fitted range -- do not.
@@ -1158,7 +1143,7 @@ def test_one_undusting_relation():
 
     The scatter term is not decoration: it moves the zero point from
     beta = -2.19 to -2.303, which is the number
-    test_beta_extrapolation_matches_the_table pins and the value the papers
+    test_beta_is_held_above_the_table pins and the value the papers
     quote for where the correction vanishes."""
     root = _lik_root()
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1236,7 +1221,7 @@ def test_dkappa_prior_is_switchable_and_declared():
 
 def _method_from_source(path, cls, name):
     """Lift ONE method out of a class in a file and return it as a function.
- 
+
     The likelihood copies of sigma_MUV_of_z are METHODS, so _fn_from_source --
     which scans module-level defs -- cannot reach them. This walks into the
     ClassDef and execs the method as a plain function of (self, data, z); the
@@ -1257,11 +1242,11 @@ def _method_from_source(path, cls, name):
                     exec(compile(mod, path, 'exec'), ns)
                     return ns[name]
     raise AssertionError(f'{path}: no method {cls}.{name}')
- 
- 
+
+
 class _SigmaSelf:
     """The attributes sigma_MUV_of_z reads off self, i.e. the .data switches."""
- 
+
     def __init__(self, model, growth_on, brk, z_freeze):
         self.use_dsigma_MUV_dz = growth_on
         self.sigma_z_model = model
@@ -1271,18 +1256,18 @@ class _SigmaSelf:
         self.sigma_break = brk
         self.sigma_MUV_floor = C.SIGMA_MUV_FLOOR
         self.z_sigma_freeze = z_freeze
- 
- 
+
+
 class _SigmaData:
     """The MontePython parameter dict, with scale = 1 so current IS the value."""
- 
+
     def __init__(self, s, sa, ds):
         self.mcmc_parameters = {
             'sigma_MUV':     {'current': s,  'scale': 1.0},
             'sigma_acc':     {'current': sa, 'scale': 1.0},
             'dsigma_MUV_dz': {'current': ds, 'scale': 1.0}}
- 
- 
+
+
 def test_one_scatter_evolution():
     """sigma_MUV(z) is written out in FIVE places: src/model.py and the four
     modules that need a UV scatter -- the three UVLF likelihoods and
@@ -1290,11 +1275,11 @@ def test_one_scatter_evolution():
     populated through the same scattered star-formation rate. (BalmerDec has no
     scatter of this kind and carries no copy.) All five must agree at every z
     under BOTH forms.
- 
+
     The freeze must be the same in the likelihood and in the forecast: if it
     lived in one place only, the two would disagree above z_uvlf_max by
     construction.
- 
+
     z_freeze is a literal here, not C.z_uvlf_max(): this file must run on a
     fresh clone with no manifest. What is tested is that the five copies agree
     GIVEN a freeze -- the failure mode -- not that the number is the right one,
@@ -1312,7 +1297,7 @@ def test_one_scatter_evolution():
     assert got == sorted(mods), (
         f'the set of modules carrying a sigma_MUV_of_z copy has changed: {got}.'
         ' A new copy must be added here, or this test pins four out of five.')
- 
+
     zs = [4.0, 5.0, 6.3, 8.0, 9.0, 10.5, 12.5, 14.0, 20.0]
     s, sa, ds, ZF = 0.761, 0.220, 0.221, 12.5
     for m in mods:
@@ -1336,10 +1321,9 @@ def test_one_scatter_evolution():
         off = [float(f(_SigmaSelf(mo, False, 0.0, ZF), _SigmaData(s, sa, ds), z))
                for mo in C.SIGMA_Z_MODELS for z in zs]
         _flat = max(C.SIGMA_MUV_FLOOR, s)
-        # ... and the growth-off branch must agree with src/model.py too. It did
-        # not: the modules returned a raw sigma_MUV there while model.py applied
-        # the floor, so a constant-scatter run disagreed with its own forecast
-        # anywhere sigma_MUV fell below the floor.
+        # ... and the growth-off branch must agree with src/model.py too: the
+        # floor applies there as well, or a constant-scatter run would disagree
+        # with its own forecast wherever sigma_MUV falls below the floor.
         for z in zs:
             b = float(mz.sigma_MUV_of_z(z, s, model='broken', z_freeze=ZF))
             assert abs(_flat - b) < 1e-12, (
@@ -1348,7 +1332,7 @@ def test_one_scatter_evolution():
             f'{m}: with use_dsigma_MUV_dz = False, sigma(z) must be the '
             f'constant sigma_MUV = {s} under every model, got '
             f'[{min(off)}, {max(off)}]')
- 
+
     # the freeze is real, and the accretion form REFUSES to run without one
     for z in (14.0, 20.0, 35.0):
         assert (mz.sigma_MUV_of_z(z, s, model='acc', sigma_acc=sa, z_freeze=ZF)
@@ -1367,13 +1351,9 @@ def test_one_scatter_evolution():
 
 
 def test_one_decrement_scatter():
-    """sigma_logD_int must be the TRUNCATED form in every copy, and must take the
-    pre-floor dust argument.
-
-    src/model.py carried a two-argument version using sigma_A flat while
-    BalmerDec_JWST_Z21 -- the module that produced the chains -- used
-    sd_A_trunc. The two disagreed in physics AND in signature, so
-    src/figures.py, which calls it with three arguments, could not run at all.
+    """sigma_logD_int must be the TRUNCATED form in every copy, take the
+    pre-floor dust argument, and have the same three-argument signature in
+    src/model.py (called by src/figures.py) as in BalmerDec_JWST_Z21.
     """
     root = _lik_root()
     if not os.path.isdir(root):
@@ -1470,7 +1450,8 @@ def test_pHa_leaves_the_vector_but_stays_declared():
     # and the UVLF sector, which has no Halpha data, must normalise it away
     assert not C.Flags(sector='uvlf', fix_pHa=True).fix_pHa
 
-    # ======================= copies of the likelihood algebra =======================
+
+# ------------------------------------------------------- likelihood algebra
 def test_one_barlow_chi2():
     """The asymmetric-error chi^2 (Barlow 2004, dimidiated Gaussian) is written
     out three times: src/model.py (reference, used by figures and the notebooks)
@@ -1568,15 +1549,6 @@ def test_tsu_nonpara_flag():
     assert not C.Flags(sector='uvlf', tsu_nonpara=True).tsu_nonpara
 
 
-if __name__ == '__main__':
-    fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
-    for fn in fns:
-        fn()
-        print('PASS', fn.__name__)
-    print(f'\n{len(fns)} convention tests passed')
-
-
-
 def test_dust_cullen_flag():
     """dust_cullen (the Cullen+24 beta above z = 8) is the baseline: on by default,
     recorded in the tag, inherited by a pinned Halpha run from its source's tag.
@@ -1591,7 +1563,7 @@ def test_dust_cullen_flag():
     assert not hst.dust_cullen and 'dustC' not in C.make_tag(hst).split('_')
     assert not C.Flags(sector='uvlf', dustz=True, jwst_uvlf=False, dust_cullen=True).dust_cullen
     assert not C.Flags(sector='uvlf', dustz=True, dust_cullen=False).dust_cullen
-    # hst_cullen (App. B): an HST-only run that KEEPS the Cullen beta, with its own tag;
+    # hst_cullen: an HST-only run that KEEPS the Cullen beta, with its own tag;
     # normalised away wherever it cannot act, so it never splits one run in two
     hc = C.Flags(sector='uvlf', dustz=True, jwst_uvlf=False, hst_cullen=True)
     assert hc.dust_cullen and 'dustC' in C.make_tag(hc).split('_')
@@ -1680,7 +1652,7 @@ def test_cullen_undusting_is_one_relation():
 
 
 def test_aha_tie():
-    """aha_tie: A_Ha TIED to A_UV (paper App. C). Flags, tag, parameter vector and
+    """aha_tie: A_Ha TIED to A_UV. Flags, tag, parameter vector and
     the A1 anchor; and the tied law, which must be the same in both Halpha
     modules and equal k(Ha)/k(1600) A_UV/(E_s/E_g) at the observed M_UV."""
     for conv, (es, kha) in C.AHA_TIE.items():
@@ -1770,3 +1742,11 @@ def test_hst_modules_are_the_generated_ones():
         assert open(f).read() == G.render(cls), (
             f'{cls}/__init__.py differs from _gen_hst_modules.render: regenerate '
             '(python src/_gen_hst_modules.py) or move the edit into the template')
+
+
+if __name__ == '__main__':
+    fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
+    for fn in fns:
+        fn()
+        print('PASS', fn.__name__)
+    print(f'\n{len(fns)} convention tests passed')

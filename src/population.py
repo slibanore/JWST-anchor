@@ -7,12 +7,9 @@ delta ~ N(0, sigma_s), sigma_s = sigma_MUV(z) / 2.5. Each grid point carries its
 intrinsic and observed UV, its intrinsic and observed Halpha, and the halo-mass
 weight; `dens` integrates any per-galaxy quantity over the population.
 
-ONE COPY, shared by notebook 07 (efficiency, SFRD) and xion_EoR (the ionizing
-budget). It used to live in cells of the EoR notebook, which 07 executed by
-string matching. Moved here verbatim except for one change: the conversion
-between intrinsic and observed M_UV now uses the undusting of the RUN
-(figures._dustz_of: 'cullen' for the baselines), where the notebook held the
-Bouwens+14 beta at its z = 8 value at every z > 8.
+ONE COPY, shared by notebook 07 (efficiency, SFRD) and the ionizing-budget
+analysis. The conversion between intrinsic and observed M_UV uses the undusting
+of the RUN (figures._dustz_of: 'cullen' for the baselines).
 """
 from __future__ import annotations
 

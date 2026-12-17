@@ -7,8 +7,8 @@ an UNMODIFIED zeus21.Cosmo_Parameters with no runtime patches. That is why
 SFE_Z_PIV must equal zeus21's AstroParams._zpivot.
 
 The observational layer (dust/AUV, Alcock-Paczynski, kappaUV, the sigma_MUV
-kernel, the Gauss-Legendre redshift windows) is unchanged from the certified
-GALLUMI-derived likelihoods.
+kernel, the Gauss-Legendre redshift windows) is taken unchanged from the
+GALLUMI likelihoods.
 
 WHICH OXYGEN ROUTE IS PRIMARY
   PRIMARY:  r3_direct / r2_direct -- the line ratios calibrated DIRECTLY against
@@ -77,8 +77,8 @@ CEERS_TO_BEAGLE_DEX = 0.23   # dex, ADDITIVE in log10(SFR), applied to the
                              # generic CHABRIER_TO_SALPETER. Validated only for
                              # the flag=1 (Hbeta-SFR) subsample.
 SANDERS_X_RANGE = (-0.6, 0.3)
-ZSFR_FLOOR = 0.1             # dex; the value zsfr_posterior_draws.txt was
-                             # generated with -- do not retune
+ZSFR_FLOOR = 0.1             # dex; zsfr_posterior_draws.txt is generated
+                             # with this value: do not retune
 
 
 # ---------------- CLASS at the Zeus21-native (massless-nu) cosmology ---------
@@ -217,7 +217,7 @@ def logSFR_from_tables_z21(tab, a):
 
 def phi_uvlf_z21(tab, MUV, dMUV, a):
     """UVLF at one data bin: the erf kernel over the HMF, the same observational
-    layer as the certified GALLUMI likelihoods."""
+    layer as the GALLUMI likelihoods."""
     mu = muUV_from_tables_z21(tab, a)
     s = a['sigma_MUV'] * np.sqrt(2.)
     g = 0.5 * (erf((mu - (MUV - dMUV / 2)) / s) - erf((mu - (MUV + dMUV / 2)) / s))
@@ -265,9 +265,12 @@ def sigma_MUV_of_z(z, sigma_MUV, dsigma_MUV_dz=0., sigma_break=0.,
                    index=SIGMA_ACC_INDEX, z_freeze=None):
     """sigma_MUV(z), floored and frozen above z_freeze, matching the likelihood.
 
-    sigma_break = 0 gives the linear form about Z_PIV, which acts at all z so the
-    low-z data constrain the slope and drag it negative. sigma_break > 0 gives
-    the one-sided form, where the high-z data set the slope alone.
+    model='acc' (the paper's form): sigma^2 = sigma_MUV^2 + sigma_acc^2 g^(2 index)
+    with g = acc_ratio(z); it requires z_freeze.
+    model='broken': sigma_break = 0 gives the linear form about Z_PIV, which acts
+    at all z, so the low-z data constrain the slope and drag it negative;
+    sigma_break > 0 gives the one-sided form, where the high-z data set the slope
+    alone.
 
     The floor applies under BOTH forms and also when no growth parameter is
     active, so that a constant-scatter run and a growth run agree in the limit.
@@ -304,7 +307,7 @@ def acc_ratio(z, z_ref=Z_PIV, omegas=ACC_OMEGAS):
 
 
 def tied_A_Ha_table(z, betainterp, dbetainterp, mag_zp, kappaUV, k_ha, k_1600, es_eg):
-    """A_Ha TIED to the UV dust correction (Flags.aha_tie, paper App. C), on a
+    """A_Ha TIED to the UV dust correction (Flags.aha_tie), on a
     grid of log10 SFR at redshift z:
 
         A_Ha = k(Ha) / k(1600) * A_UV(z, MUV_obs) / (E_s/E_g),
@@ -382,9 +385,9 @@ def A_Ha(z, logsfr, A1, q, r, freeze_z=None):
     A1 is the attenuation at logSFR = LOGSFR_PIV_DUST = 1, the same pivot as the
     Halpha relation. Covelo-Paz+25 measure 0.47 mag at logSFR = 1.26 on our
     scale (config.A_HA_PRIOR_LOGSFR), so A1 is NOT their number: the optional
-    prior acts on A1 + 0.26 q. q is in magnitudes per dex; comparable values are 0.56 at z = 5
-    (dA_UV/dlogSFR of the Overzier relation used to undust the UVLF) and ~0.7
-    (Garn & Best 2010, in log M*).
+    prior acts on A1 + 0.26 q. q is in magnitudes per dex; comparable values
+    are 0.56 at z = 5 (dA_UV/dlogSFR of the Overzier relation used to undust
+    the UVLF) and ~0.7 (Garn & Best 2010, in log M*).
 
     Linear rather than a power law: dA/dlogSFR is then constant, so the law can
     never turn the observed luminosity function over -- that needs

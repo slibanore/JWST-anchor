@@ -1,13 +1,18 @@
 """
-HaLF_JWST_Z21 -- Halpha luminosity function likelihood (Covelo-Paz+25 + MAGNIF),
-Zeus21-v2-native backbone. SELF-CONTAINED (no modeling_tools import inside the
-MontePython process): the Z21 backbone is the z21_step0B-certified duplication;
-the Halpha layer (A_Ha, logLHa_logSFR, KAPPA_FID_LOG; pivots from the .data) is copied
-verbatim from modeling_tools; volume_quantities/gl_nodes copied verbatim.
-vs the retired v5 file: Q GONE, dsigma_MUV_dlogMh GONE (constant sigma_MUV),
-f_Ha kept (multiplies ONLY the SFR-stochasticity term). The dkappa Gaussian
-prior is SWITCHABLE (use_dkappa_prior) and OFF by default as of 2026-08-24; it
-was unconditional before. Data file, 9 columns (asymmetric errors, P2.9):
+HaLF_JWST_Z21 -- Halpha luminosity function likelihood (Covelo-Paz+25 blank
+field + MAGNIF lensed), on the zeus21-v2 backbone of the UVLF modules.
+
+SELF-CONTAINED: the module runs inside the MontePython process and cannot import
+src/. The backbone duplicates the UVLF_*_Z21 modules; the Halpha layer (A_Ha,
+sd_A_trunc, tied_A_Ha_table, logLHa_logSFR, barlow_chi2) duplicates src/model.py,
+and volume_quantities / gl_nodes the redshift windows of src/figures.py.
+tests/test_conventions.py asserts the copies agree. Every convention config
+owns comes from the .data file, written at launch from config.py.
+
+f_Ha multiplies ONLY the SFR-stochasticity term. The dkappa Gaussian prior and
+the A_Ha anchor are switches, both off by default.
+
+Data file, 9 columns:
   z_eff  z_min  z_max  logL  dlogL  Phi  sigma_plus  dset(1=CP25, 2=MAGNIF)  sigma_minus
 """
 import os
@@ -38,8 +43,8 @@ def sd_A_trunc(x, sigma_A):
 
     Using sigma_A flat instead OVER-states the intrinsic scatter wherever the
     mean attenuation is zero. Most of the Balmer-decrement sample sits there,
-    so the fit compensated by pushing sigma_A down: the pile-up of sigma_A
-    against its positivity boundary was partly this, not only the data.
+    and the fit would compensate by pushing sigma_A against its positivity
+    boundary.
 
     NOTE the MEAN is still max(0, x) rather than the truncated mean
     x Phi(a) + sigma_A phi(a). Using the truncated mean as well would be fully
@@ -55,7 +60,7 @@ def sd_A_trunc(x, sigma_A):
 
 
 def tied_A_Ha_table(z, betainterp, dbetainterp, mag_zp, kappaUV, k_ha, k_1600, es_eg):
-    """A_Ha TIED to the UV dust correction (Flags.aha_tie, paper App. C), on a
+    """A_Ha TIED to the UV dust correction (Flags.aha_tie), on a
     grid of log10 SFR at redshift z:
 
         A_Ha = k(Ha) / k(1600) * A_UV(z, MUV_obs) / (E_s/E_g),
@@ -135,23 +140,23 @@ class HaLF_JWST_Z21(Likelihood):
 
         # Bright-end cut, from Flags.half_logl_max (written by launch.install).
         # It equals LOGL_MAX, the cut notebook 01 already applied to the file, in
-        # every run but the AGN-robustness variant (P4.9), where it drops the
+        # every run but the AGN-robustness variant, where it drops the
         # brightest bins. Inclusive, on the published bin centre, as notebook 01.
         _keep = self.raw0[:, 3] <= self.logL_max + 1e-9
         assert _keep.sum() > 0, 'logL_max removes every HaLF row'
         self.raw0 = self.raw0[_keep]
 
         # Minimum fractional error on Phi, per dataset, applied ONCE here rather
-        # than in _build (which runs every likelihood call). The HaLF carried NO
-        # floor until 2026-08; without one, MAGNIF's faintest bins -- the only
-        # ones 1.4 dex below the blank-field limit -- entered with
-        # statistical-only uncertainties and dominated the low-SFR constraint,
-        # setting p_Ha and through it the entire dust sector. MAGNIF (id 2) is
+        # than in _build (which runs every likelihood call). Without a floor,
+        # MAGNIF's faintest bins -- the only ones 1.4 dex below the blank-field
+        # limit -- would enter with statistical-only uncertainties and dominate
+        # the low-SFR constraint, setting p_Ha and through it the whole dust
+        # sector. MAGNIF (id 2) is
         # LENSED and Fu+25 do not propagate the magnification systematic into
         # their published errors, hence the larger minError_lensed.
         _floor = np.where(np.isin(self.raw0[:, 7].astype(int), self.lensed_ids),
                           self.minError_lensed, self.minError)
-        # cols 6, 8 = sigma_plus, sigma_minus (P2.9): each side floored
+        # cols 6, 8 = sigma_plus, sigma_minus: each side floored
         for k in (6, 8):
             self.raw0[:, k] = np.maximum(_floor * self.raw0[:, 5], self.raw0[:, k])
 
@@ -173,12 +178,12 @@ class HaLF_JWST_Z21(Likelihood):
 
         self._cosmo_key, self.C = None, None
 
-    # ===== Zeus21-v2 backbone: verbatim duplication, certified by z21_step0B =====
-    # Conventions (Z21, NOT GALLUMI): alphastar/betastar SIGN-FLIPPED
-    # (fstar ~ 1/[(M/Mc)^-alpha + (M/Mc)^-beta], vanilla alpha=+0.5, beta=-0.5);
-    # eps(z) and Mc(z) pivot at self.sfe_z_piv, which config sets to zeus21's
-    # own AstroParams._zpivot. SFR = Mhdot_exp * fstar * fduty. NO Q, NO growth factors,
-    # NO per-step sigma pass -- the astro evaluation is pure numpy.
+    # ===== zeus21-v2 backbone: verbatim duplication of sfrd.py / cosmology.py =
+    # Conventions are Z21, NOT GALLUMI: alphastar/betastar are SIGN-FLIPPED,
+    # with fstar ~ 1/[(M/Mc)^-alpha + (M/Mc)^-beta]. eps(z) and Mc(z) pivot at
+    # self.sfe_z_piv, which config sets to zeus21's own AstroParams._zpivot.
+    # SFR = Mhdot_exp * fstar * fduty; no Q, no growth factors, no per-step
+    # sigma pass -- the astro evaluation is pure numpy.
 
     def Matom(self, z):
         # sfrd.py v2 verbatim
@@ -191,8 +196,8 @@ class HaLF_JWST_Z21(Likelihood):
         return Hkms / self.MpcToKm * self.yrTos
 
     def MUV_of_Mh_vec(self, cosmo, data, z, Mh):
-        """<MUV>(Mh), VECTORIZED over the whole mass grid -- replaces GALLUMI's
-        per-mass MUV_from_Mh loop; with Q gone nothing here touches CLASS."""
+        """<MUV>(Mh), vectorized over the whole mass grid, unlike GALLUMI's
+        per-mass loop. Nothing here touches CLASS."""
         q = lambda n: (data.mcmc_parameters[n]['current']
                        * data.mcmc_parameters[n]['scale'])
         eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz') * (z - self.sfe_z_piv))
@@ -223,7 +228,7 @@ class HaLF_JWST_Z21(Likelihood):
             - cosmo.sigma(pow(3.0 * M * (1 - deps) / (4.0 * np.pi * rhoM), 1.0 / 3), z)
         ) / (M * 2.0 * deps)
         # v2 ST_HMF nutilde ordering VERBATIM (cosmology.py) -- algebraically equal
-        # to GALLUMI's writing, but bit-identical to zeus21 v2 / modeling_tools_z21
+        # to GALLUMI's writing, but bit-identical to zeus21 v2 and src/model.py
         nutilde = np.sqrt(self.aST) * self.deltaST / sigma
         return (-self.AST * np.sqrt(2. / np.pi) * nutilde
                 * (1. + pow(nutilde, -2.0 * self.pST)) * np.exp(-pow(nutilde, 2) / 2.0)
@@ -250,15 +255,16 @@ class HaLF_JWST_Z21(Likelihood):
 
     # ---- sigma_MUV(z): inert unless use_dsigma_MUV_dz = True ----
     def sigma_MUV_of_z(self, data, z):
-        """sigma_MUV(z), floored, frozen above z_sigma_freeze.
+        """sigma_MUV(z), floored and frozen above z_sigma_freeze.
 
         'acc'    sigma^2 = sigma_MUV^2 + sigma_acc^2 [g(z)/g(z_piv)]^(2 eta),
-                 g = (1+z)H(z). No break; the fiducial since 2026-08-26.
-        'broken' the legacy sigma + ds max(0, z - sigma_break) form, kept so
-                 chains written before then remain reproducible.
+                 g = (1+z)H(z). No break; the fiducial.
+        'broken' the alternative sigma + ds max(0, z - sigma_break) form, not
+                 used in the paper.
 
-        use_dsigma_MUV_dz is now generic: it means "the growth parameter is
-        sampled", whichever of the two it is.
+        use_dsigma_MUV_dz means "the growth parameter is sampled or pinned",
+        whichever of the two it is. The floor applies in every branch, including
+        that one, so a constant-scatter run and a growth run agree in the limit.
         """
         s = (data.mcmc_parameters['sigma_MUV']['current']
              * data.mcmc_parameters['sigma_MUV']['scale'])
@@ -332,14 +338,9 @@ class HaLF_JWST_Z21(Likelihood):
             A1, qd = q('A1_dust'), q('q_dust')
             rd = q('r_dust') if self.use_rdust else 0.0   # A_Ha z-trend, switchable
 
-        # SFR-stochasticity scatter amplified by f_Ha. CONVENTION (FROZEN, and the
-        # one every existing chain was sampled with): f_Ha multiplies the STANDARD
-        # DEVIATION, so the variance carries f_Ha**2.
-        #   This comment used to say the paper disagreed and instructed the reader
-        # to "fix the paper, not this line". The paper draft's scatter equation
-        # now writes (f_Ha p_eff sigma_MUV / 2.5)^2, i.e. f_Ha on the standard
-        # deviation, which AGREES with this line. The instruction is removed
-        # because following it would break a document that is already correct.
+        # SFR-stochasticity scatter amplified by f_Ha. CONVENTION (FROZEN): f_Ha
+        # multiplies the STANDARD DEVIATION, so the variance carries f_Ha**2, as
+        # in the scatter equation of the paper, (f_Ha p_eff sigma_MUV / 2.5)^2.
         # sHa is per-node because sigma_MUV depends on z.
         mu_of, sHa_of = {}, {}
         for z, tab in C['node_tab'].items():
@@ -364,18 +365,15 @@ class HaLF_JWST_Z21(Likelihood):
             # mean relation, which BENDS where the dust switches on:
             #     d logL/d logSFR = p_Ha - 0.4 dA/dlogSFR = p_Ha - 0.4 q  (A > 0)
             #                                             = p_Ha          (A = 0)
-            # Using p_Ha alone over-states the scatter above the threshold by a
-            # factor p_Ha / (p_Ha - 0.4 q), which is about two at the fitted
-            # slope -- the numeric value quoted here was tied to a superseded
-            # q and is left as the formula instead. It smears the bright end and
-            # making those bins easier to populate by upscattering than the
-            # model's own mean relation allows. Invisible until v7, because
-            # every earlier run fitted A_Ha ~ 0 and the bend vanished.
+            # Using p_Ha alone over-states the scatter above the switch-on by a
+            # factor p_Ha / (p_Ha - 0.4 q), smearing the bright end and making
+            # those bins easier to populate by upscattering than the model's own
+            # mean relation allows.
             # (tied law: A_Ha >= 0 is its own pre-floor argument)
             x_dust = (A_tied if self.use_aha_tie else
                       A1 + qd * (logsfr - self.logsfr_piv_dust) + rd * (z - self.z_piv))
 
-            # SMOOTH switch (P2.9, decision P1.3), identical to forecast._p_eff:
+            # SMOOTH switch, identical to forecast._p_eff:
             # the bend 0.4 q is weighted by P(X > 0), the fraction of galaxies at
             # this halo mass above the dust switch-on. X scatters by the SFR
             # scatter through q, in quadrature with sigma_A. Reduces to the hard
@@ -401,14 +399,13 @@ class HaLF_JWST_Z21(Likelihood):
                 m += wz * simpson(H * g / w, x=self.Mhalos)
             chi2 += barlow_chi2(m, r[5], r[6], r[8])
 
-        # Optional external anchor on the mean Halpha attenuation. The HaLF
-        # constrains only the PRODUCT (L_Ha/SFR)_int x 10^(-0.4 A_Ha), so
-        # without this the threshold runs above the data, A_Ha -> 0 and dkappa
-        # absorbs the suppression. Covelo-Paz+25 report a median A_Ha = 0.47 mag
-        # (SED fitting, validated against JADES DR3 decrements for 86 sources).
-        # Evaluated at the sample medians, NOT integrated over the LF: the
-        # published number is a median, so comparing a median to a median is the
-        # like-for-like statement.
+        # Optional external anchor on the mean Halpha attenuation, off in every
+        # Paper I run. The HaLF alone constrains only the PRODUCT
+        # (L_Ha/SFR)_int x 10^(-0.4 A_Ha). Covelo-Paz+25 report a median
+        # A_Ha = 0.47 mag (SED fitting, validated against JADES DR3 decrements for
+        # 86 sources). Evaluated at the sample medians, NOT integrated over the
+        # LF: the published number is a median, so comparing a median to a median
+        # is the like-for-like statement.
         lnprior = 0.
         if self.use_aha_prior:
             A_mod = A_Ha(self.aha_prior_z, self.aha_prior_logsfr, A1, qd, rd,
@@ -416,21 +413,11 @@ class HaLF_JWST_Z21(Likelihood):
             lnprior += -0.5 * ((A_mod - self.aha_prior_mean)
                                / self.aha_prior_sigma)**2
 
-        # Optional Gaussian on the Halpha calibration offset dkappa.
-        #
-        # SWITCHED as of 2026-08-24, and OFF by default. It used to be added to
-        # the return value unconditionally, outside any flag, with the width
-        # living only in this module's committed .data: config.py
-        # could not change it, launch.install() did not write it, no test pinned
-        # it, and no tag recorded it. Against a dkappa posterior of width ~0.15
-        # an N(0, 0.3) is BINDING -- it pulls the median toward zero and shrinks
-        # the error -- so every statement about xi_ion (1 - f_esc) was
-        # conditioned on a prior that the paper described as absent.
-        #
-        # The external A1_dust anchor (use_aha_prior) is what actually breaks
-        # the dkappa-A1 degeneracy, so the fiducial should not also lean on
-        # this. Setting use_dkappa_prior = True with mean 0 and sigma 0.3
-        # reproduces the old behaviour exactly.
+        # Optional Gaussian on the Halpha calibration offset dkappa, OFF by
+        # default. Against a dkappa posterior of width ~0.15 an N(0, 0.3) is
+        # BINDING -- it pulls the median toward zero and shrinks the error -- and
+        # would condition every statement about xi_ion (1 - f_esc) on it. The
+        # Balmer decrement already breaks the dkappa-A1 degeneracy.
         if self.use_dkappa_prior:
             lnprior += -0.5 * ((dk - self.dkappa_prior_mean)
                                / self.dkappa_prior_sigma)**2

@@ -1,8 +1,8 @@
 """Line luminosities and scatter for the zeus21/oLIMpus forecast.
 
-Notebooks 07 and 09 both need the mapping from parameters to line luminosity.
-Defining it twice is how a model paper and a forecast paper come to disagree
-about what model is being forecast.
+Notebook 07 (the model paper) and S1 (the SPHEREx forecast) share this mapping
+from parameters to line luminosity, so the model that is fitted and the model
+that is forecast are the same.
 
 Everything here is a pure function of a parameter dict: no zeus21 object is
 built, no chain is read. The notebooks supply the parameters.
@@ -51,7 +51,7 @@ z_uvlf_max = C.z_uvlf_max
 def A_Ha(th, logsfr, z, freeze_z='data'):
     """Attenuation in magnitudes, floored at zero, frozen in z above the data.
     Thin wrapper over model.A_Ha so the freeze is visible at the call site.
-    A run with the law TIED to A_UV (th['aha_tie'], paper App. C) has no A1, q,
+    A run with the law TIED to A_UV (th['aha_tie']) has no A1, q,
     r: its law is model.tied_A_Ha, frozen above the data the same way."""
     if th.get('aha_tie'):
         return mz.tied_A_Ha(_z_frozen(z, freeze_z), logsfr, th['aha_tie'])[0]
@@ -153,27 +153,20 @@ def _p_eff(th, line, rr, logsfr, x_dust, z, freeze_z='data'):
         else:
             raise ValueError(f'unknown line {line!r}')
     rat = _att_ratio(th, line)
-    # SMOOTH indicator, not 1[X > 0].
-    #
-    # sigma_line_dex is a FIRST-ORDER propagation, sigma_logL =
-    # |dlogL/dlogSFR| sigma_logSFR, which is valid only where the derivative is
-    # roughly constant across the scatter. At the switch-on it changes by
-    # 0.4 q r_ell over ZERO width while sigma_logSFR is 0.3-0.5 dex, so the
-    # galaxies contributing at any mass near it STRADDLE it. A hard step would
-    # put a discontinuity into sigma_ell and, through the log-normal boost
-    # exp[(ln10 sigma)^2/2], into the MEAN luminosity: 0.09 dex at z = 5 and
-    # 0.20 dex at z = 9, a visible step in dndot_ion/dlogMh.
-    #
-    # P(X > 0) -- the probability that a galaxy at this halo mass is above the
-    # switch-on -- is the expectation a step would approximate. It is smooth, and
-    # reduces to the step as the scatter goes to zero. The
-    # scale is the dispersion of X itself: the SFR scatter propagated through q,
-    # in quadrature with the intrinsic scatter of A.
-    #
-    # On the integrated emissivity the two differ by only 0.0003 dex at z = 5 and
-    # 0.0058 at z = 9, but a discontinuous mean luminosity is wrong.
-    # the SFR scatter itself follows the UV at every z (paper App. D), so
-    # the dispersion of X uses sigma_MUV(z), not a frozen value
+    # SMOOTH indicator, not 1[X > 0]. sigma_line_dex is a FIRST-ORDER propagation,
+    # sigma_logL = |dlogL/dlogSFR| sigma_logSFR, valid only where the derivative is
+    # roughly constant across the scatter. At the switch-on it jumps by 0.4 q r_ell
+    # while sigma_logSFR is 0.3-0.5 dex, so a hard step would put a discontinuity
+    # into sigma_ell and, through the log-normal boost exp[(ln10 sigma)^2/2], into
+    # the MEAN luminosity (0.09 dex at z = 5, 0.20 dex at z = 9). P(X > 0), the
+    # probability that a galaxy at this halo mass is above the switch-on, is the
+    # expectation the step approximates: smooth, and equal to the step as the
+    # scatter goes to zero. On the integrated emissivity the two differ by only
+    # 0.0003 dex at z = 5 and 0.0058 at z = 9, but a discontinuous mean luminosity
+    # is wrong.
+    # The scale is the dispersion of X: the SFR scatter propagated through q, in
+    # quadrature with the intrinsic scatter of A. The SFR scatter follows the UV at
+    # every z, so it uses sigma_MUV(z), not a frozen value.
     q = _q_local(th, logsfr, z, freeze_z)       # q, or the tied law's local slope
     s_X = np.hypot(q * sigma_MUV_of(th, z) / 2.5, th['sigma_A'])
     frac = 0.5 * (1. + erf(x_dust / (s_X * np.sqrt(2.))))
@@ -211,7 +204,7 @@ def _resolve_freeze(freeze_z):
 def _z_scatter(z, freeze_z):
     """The redshift capped at the last Halpha-LF redshift (or not capped, for
     freeze_z = None): where the part of the line scatter that only the Halpha
-    data measure is evaluated (paper App. D)."""
+    data measure is evaluated."""
     fz = _resolve_freeze(freeze_z)
     z = np.asarray(z, dtype=float)
     return z if fz is None else np.minimum(z, fz)
@@ -219,7 +212,7 @@ def _z_scatter(z, freeze_z):
 
 def _sfr_scatter_dex(th, z, freeze_z, excess='frozen'):
     """f_Ha-amplified SFR scatter of the lines [dex], the factor that multiplies
-    p_eff in sigma_line_dex (paper App. D, option ii):
+    p_eff in sigma_line_dex:
 
         sigma^2 = sigma_s(z)^2 + (f_Ha^2 - 1) sigma_s(z_f)^2,  sigma_s = sigma_MUV / 2.5,
 
@@ -231,8 +224,8 @@ def _sfr_scatter_dex(th, z, freeze_z, excess='frozen'):
     although it traces star formation on the shorter timescale; letting f_Ha
     multiply sigma_s(z) would extrapolate the excess beyond the data.
 
-    excess = 'grows' is that last extrapolation, f_Ha sigma_s(z) at every z: the
-    SENSITIVITY test of App. D and Sec. VII B, never the baseline."""
+    excess = 'grows' is that last extrapolation, f_Ha sigma_s(z) at every z: a
+    SENSITIVITY test, never the baseline."""
     assert excess in ('frozen', 'grows'), excess
     s = sigma_MUV_of(th, z) / 2.5
     if excess == 'grows':
@@ -329,10 +322,10 @@ def sigma_LMh_dex_of_z(th, line, rr, logsfr=1.0, freeze_z='data'):
     Used only as the comparison in S1 (a scatter fixed at one SFR against the
     per-halo one); the forecast uses sigma_LMh_dex_of_zsfr. Native oLIMpus takes
     the scatter of ln L at fixed halo mass as a SINGLE number per line, applied at
-    every redshift. Ours is not constant: sigma_MUV(z) grows
-    with redshift while the dust term SHRINKS wherever r_dust < 0, up to the dust
-    freeze. The two compete, so the redshift dependence is not monotonic and not
-    the same for every line.
+    every redshift. Ours is not constant: sigma_MUV(z) grows with redshift
+    while the dust term SHRINKS wherever r_dust < 0, up to the dust freeze. The
+    two compete, so the redshift dependence is not monotonic and not the same
+    for every line.
 
     logsfr is a FIXED evaluation point, so the SFR dependence of the scatter
     (through p_eff and the dust switch) is not propagated here.

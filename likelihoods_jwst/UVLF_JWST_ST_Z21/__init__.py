@@ -18,8 +18,8 @@
 # The window edges are carried for the Alcock-Paczynski shell, which uses the
 # full selection volume in every case.
 #
-# SELF-CONTAINED, and every convention comes from the .data file, written at
-# launch from config.py. Nothing here is a literal.
+# SELF-CONTAINED, and every convention config owns comes from the .data file,
+# written at launch from config.py.
 ########################################################################
 
 from likelihood_class import Likelihood
@@ -52,7 +52,7 @@ class UVLF_JWST_ST_Z21(Likelihood):
 
         self.points, self.weights = np.polynomial.legendre.leggauss(25)
 
-        # 9 columns: z_eff z1 z2 MUV width Phi sigma_plus dset sigma_minus (P2.9)
+        # 9 columns: z_eff z1 z2 MUV width Phi sigma_plus dset sigma_minus
         self.UVLF_JWST = np.loadtxt(data.path["data"] + "/UVLF/UVLF_JWST.txt")
 
         # Dataset selection. Filtering HERE -- before the error floor, the
@@ -65,8 +65,9 @@ class UVLF_JWST_ST_Z21(Likelihood):
         # Per-dataset error floor. The LENSED sets carry published errors that
         # OMIT the magnification-map systematic: B22 say so for their Table 4,
         # and Atek+26 quote identical errors for three lensing models differing
-        # by up to 0.38 dex. minError_lensed is the 1-sigma equivalent of that
-        # measured spread, rounded up.
+        # by up to 0.38 dex. minError_lensed is a deliberate round-up of the
+        # measured GLIMPSE spread, covering the sets whose magnification
+        # systematic is not quantified (see config.MIN_ERROR_LENSED).
         _floor = np.where(np.isin(self.UVLF_JWST[:, 7].astype(int), self.lensed_ids),
                           self.minError_lensed, self.minError)
         for k in (6, 8):                 # sigma_plus, sigma_minus: each side floored
@@ -191,8 +192,8 @@ class UVLF_JWST_ST_Z21(Likelihood):
         return Hkms / self.MpcToKm * self.yrTos
 
     def MUV_of_Mh_vec(self, cosmo, data, z, Mh):
-        """<MUV>(Mh), vectorized over the whole mass grid. Nothing here touches
-        CLASS, which is what retires GALLUMI's per-mass loop."""
+        """<MUV>(Mh), vectorized over the whole mass grid, unlike GALLUMI's
+        per-mass loop. Nothing here touches CLASS."""
         q = lambda n: (data.mcmc_parameters[n]['current']
                        * data.mcmc_parameters[n]['scale'])
         eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz')
@@ -231,8 +232,8 @@ class UVLF_JWST_ST_Z21(Likelihood):
 
         'acc'    sigma^2 = sigma_MUV^2 + sigma_acc^2 [g(z)/g(z_piv)]^(2 eta),
                  g = (1+z)H(z). No break; the fiducial.
-        'broken' the legacy sigma + ds max(0, z - sigma_break) form, kept so
-                 earlier chains remain reproducible.
+        'broken' the alternative sigma + ds max(0, z - sigma_break) form, not
+                 used in the paper.
 
         use_dsigma_MUV_dz means "the growth parameter is sampled or pinned",
         whichever of the two it is. The floor applies in every branch, including

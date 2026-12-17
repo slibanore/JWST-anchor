@@ -17,12 +17,11 @@ composing them makes R3 curve and leaves R2 straight. Propagating our own Z(SFR)
 fit through Sanders predicts aq = -0.037 per dex^2, reaching -0.03 dex at
 logSFR = 1.5 and -0.13 at 2.5.
 
-Whether the data can SEE it is a separate question from whether it belongs. The
-curvature exceeds the intrinsic scatter of 0.12 dex only beyond logSFR ~ 2, where
-the sample thins out, so aq may well come back consistent with zero. That is a
-useful result either way: it either measures the turnover or bounds it.
+Whether the data can SEE it is a separate question: the curvature exceeds the
+intrinsic scatter of 0.12 dex only beyond logSFR ~ 2, where the sample thins
+out, so the fit either measures the turnover or bounds it.
 
-This module exists so that the notebook and tests/test_likelihood.py exercise the
+This module exists so that notebook 05 and tests/test_likelihood.py exercise the
 SAME code: a likelihood written in notebook cells cannot be imported, and
 therefore cannot be tested.
 

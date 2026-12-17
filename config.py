@@ -42,11 +42,10 @@ GALLUMI_DIR = f'{BASE}/GALLUMI_public'
 MP_DIR = f'{BASE}/montepython_public'
 CLASS_DIR = f'{BASE}/class_public'
 ANALYSIS_DIR = f'{BASE}/analysis_JWSTanchor'
-DATA_DIR = f'{BASE}/data_jwst'                   # observables written by nb 01
+DATA_DIR = f'{BASE}/data_jwst'                   # observables from notebook 01
 CHAIN_DIR = f'{ANALYSIS_DIR}/chains'
-# Smoke runs live in their OWN subdirectory of CHAIN_DIR, one folder per tag.
-# They are throwaway MontePython output and must not sit beside the production
-# runs, where anything scanning CHAIN_DIR would find them.
+# Smoke runs: throwaway MontePython output, one folder per tag, kept apart from
+# the production runs so that nothing scanning CHAIN_DIR finds them.
 SMOKE_DIR = f'{CHAIN_DIR}/smoke'
 FIG_BASE = f'{ANALYSIS_DIR}/figures'
 LIK_SRC = f'{BASE}/likelihoods_jwst'             # our modules, before install
@@ -116,8 +115,7 @@ SFE_Z_PIV = 8.0           # epsilon_*(z) and Mc(z); == zeus21 AstroParams._zpivo
 # A1_dust are quoted at the same SFR, but stay separate constants. Moving
 # LOGSFR_PIV_HA is an exact reparametrisation, dkappa -> dkappa + (p_Ha - 1) x
 # (new - old pivot), a shear with unit Jacobian: it changes no fit and no derived
-# quantity while the posterior stays away from the dkappa box. From 0.2 to 1.0,
-# the old -0.27 at p_Ha = 1.20 becomes -0.27 + 0.20 x 0.8 = -0.11. Moving
+# quantity while the posterior stays away from the dkappa box. Moving
 # LOGSFR_PIV_DUST is not exact: A1_dust >= 0 is a box edge at the pivot.
 
 CASE_B_DECREMENT = 2.86   # intrinsic Ha/Hb, Case B, Te = 1e4 K -- FIXED
@@ -153,15 +151,12 @@ CHABRIER_TO_SALPETER = 0.2
 # z ~ 35, where extrapolating b2 would drive R2 down by ~4 dex.
 R3R2_ZRANGE = (3.8, 8.9)
 Z_RATIO_MAX = 8.9         # named because three modules clip on it
-# The SPAN OF THE FITTED SAMPLE, rounded outward to 0.01 (notebook 05 prints it
-# and asserts this). A wider range would let the QUADRATIC R3 term run outside
-# the data before the clip holds.
-# NOT a Sanders quantity: this bounds the DIRECT calibration, which is fitted on
-# Nakajima. Sanders' own validity window is SANDERS_X_RANGE, in metallicity, and
-# it bounds the metallicity route only. The two happen to agree at the faint end
-# -- propagating our Z(SFR) fit, 7.4 < 12+log(O/H) < 8.3 maps to
-# logSFR = -1.03 to +2.13 at z = 5 -- which is a useful consistency check, not
-# the definition. tests/test_data.py recomputes this span from the table.
+# SFR span of the fitted Nakajima sample, rounded outward to 0.01 (notebook 05
+# prints and asserts it; tests/test_data.py recomputes it from the table). A wider
+# range would let the QUADRATIC R3 term run outside the data before the clip holds.
+# It bounds the DIRECT calibration only; the metallicity route is bounded by
+# model.SANDERS_X_RANGE. Through our Z(SFR) fit, 7.4 < 12+log(O/H) < 8.3 maps to
+# logSFR = -1.03 to +2.13 at z = 5: the two agree at the faint end.
 R3R2_SFRRANGE = (-0.88, 2.58)   # bounds the fitted Nakajima sample [-0.879, 2.571] (kappa_UV = 1.31e-28)
 
 # Error floors on Phi, applied inside the likelihood modules.
@@ -201,12 +196,6 @@ PHA_FIXED = 1.0
 DEC_FRAC_ERR = 0.20
 SIGMA_LOGSFR_DEC = 0.3
 
-# Gaussian prior on the attenuation-curve index. n_att IS a measurement of R_V:
-# mapping the power law onto the Calzetti form, n_att = 1.08 gives R_V = 4.05,
-# 1.43 gives 3.1 and 0.26 gives 16.4. AURORA measure R_V between 3.2 and 16.4 at
-# cosmic noon, so a tight prior at the local value would impose a calibration
-# where it is known to fail. Centred on Calzetti, width covering the measured
-# range at about two sigma.
 # --- the nebular attenuation curve -------------------------------------------
 # The model attenuates a line as A_l = A_Ha (lambda_l / lambda_Ha)^-n_att. With
 # only Halpha and Hbeta the ONLY quantity that enters is k(Hb)/k(Ha), so each
@@ -233,12 +222,11 @@ NATT_CARDELLI = 1.177
 NATT_SMC      = 1.363
 
 # Gaussian prior applied inside BalmerDec when n_att is SAMPLED (Paper II, and
-# the free-index variant). Centred on Cardelli. A width of 0.45 would span
-# 0.28-2.08 at 2 sigma, far wider than any measured curve, and let the sampler
-# reach n_att ~ 0.4, greyer than anything physical, dragging q_dust and sigma_A
-# with it. At 0.25 the three curves above
-# sit at -0.39, 0.0 and +0.74 sigma, which is the actual spread of the
+# the free-index variant). Centred on Cardelli; at a width of 0.25 the three
+# curves above sit at -0.39, 0.0 and +0.74 sigma, the actual spread of the
 # literature, with room for the steeper curves reported at z > 4 (2408.05273).
+# A much wider prior lets the sampler reach n_att ~ 0.4, greyer than anything
+# physical, dragging q_dust and sigma_A with it.
 NATT_PRIOR = (NATT_CARDELLI, 0.25)   # (mean, sigma) on n_att
 # Value n_att takes when Flags.fix_natt is on: the Cardelli+89 Galactic index,
 # via the CENTRE of NATT_PRIOR rather than a second literal. Two consequences,
@@ -247,10 +235,8 @@ NATT_PRIOR = (NATT_CARDELLI, 0.25)   # (mean, sigma) on n_att
 # named in one place, so changing it cannot leave the prior behind.
 NATT_FIXED = NATT_PRIOR[0]      # = NATT_CARDELLI = 1.177
 
-# Optional external anchor on the Halpha attenuation (Flags.aha_prior). OFF in
-# every Paper I run: with the old pivots, refitting without it moved A1_dust by
-# 1.1 sigma and no other parameter by more than 0.1 sigma (paper draft, Sec. II D).
-# Covelo-Paz+25 report a median A_Ha = 0.47 mag (SED fitting,
+# Optional external anchor on the Halpha attenuation (Flags.aha_prior), OFF in
+# every Paper I run. Covelo-Paz+25 report a median A_Ha = 0.47 mag (SED fitting,
 # validated against JADES DR3 decrements); the 0.30 mag width covers the assumed
 # nebular-to-stellar reddening ratio (1 for Covelo-Paz, ~0.5 for Fu+25).
 A_HA_PRIOR = (0.47, 0.30)          # (mean, sigma) in magnitudes
@@ -261,8 +247,8 @@ A_HA_PRIOR = (0.47, 0.30)          # (mean, sigma) in magnitudes
 A_HA_PRIOR_Z = 5.0                 # = Z_PIV
 A_HA_PRIOR_LOGSFR = 1.26
 
-# A_Ha TIED to the UV dust correction, a test of the fitted dust law (paper
-# App. C, Flags.aha_tie):
+# A_Ha TIED to the UV dust correction (Flags.aha_tie), a test of the fitted
+# dust law:
 #     A_Ha = k(Ha) / k(1600) * A_UV(z, M_UV,obs) / (E_s/E_g),
 # with A_UV the Overzier relation at the Bouwens+14 beta that undusts the UVLF.
 # Each convention is a CONSISTENT pair (E_s/E_g, k(Ha)), never mixed:
@@ -313,7 +299,7 @@ EDGE_FRAC_QUOTE = 0.02
 # SIGMA_ACC_INDEX as a field default.
 #
 #   sigma^2(z) = sigma_MUV^2 + sigma_acc^2 [g(z)/g(Z_PIV)]^(2 eta_sigma),
-#   g(z) = (1 + z) H(z), the specific accretion rate of Eq. (2).
+#   g(z) = (1 + z) H(z), so that dln Mh/dt = ALPHA_ACCRETION g(z).
 #
 # eta_sigma is a CONSTANT, not sampled: it shapes a curve, and against 28 UV LF
 # bins above z = 9 with a parameter already degenerate with dlog10eps*/dz it
@@ -402,9 +388,8 @@ class Flags:
     #            No break, no new redshift scale, frozen above z_uvlf_max().
     #            THE FIDUCIAL.
     #   'broken' an alternative, sigma + dsig max(0, z - sigma_break), not
-    #            used in the paper. A run
-    #            under one is NOT comparable with a run under the other, which
-    #            is why the tag records the model.
+    #            used in the paper. Runs under the two forms are NOT
+    #            comparable, which is why the tag records the model.
     sigma_acc_index: float = SIGMA_ACC_INDEX   # eta_sigma, 'acc' only
     mcz: bool = False          # dlog10Mc_dz free: an evolving UV LF knee
     sigma_break: float = 0.0   # 'broken' ONLY: z above which sigma evolves.
@@ -412,7 +397,7 @@ class Flags:
     #   constrained by the HST block (r = -0.97 with dlog10eps*/dz). 8.0 gives
     #   the one-sided form, where the high-z data set the slope by themselves.
     aha_prior: bool = False    # external anchor on A_Halpha (see A_HA_PRIOR).
-    #   Off in every Paper I run; kept so that older manifests still load.
+    #   Off in every Paper I run.
     dkappa_prior: bool = False   # Gaussian prior on dkappa (see DKAPPA_PRIOR)
     #   Off: the decrement already breaks the dkappa-A1 degeneracy.
     dustz: bool = False        # undust the z > 8 UVLF by extrapolating beta(z)
@@ -438,13 +423,13 @@ class Flags:
     hst_cullen: bool = False   # HST-ONLY runs: keep the Cullen+24 beta above z = 8.
     #   A run without the JWST UV LF is normalised to the Bouwens+14 beta held at
     #   z = 8 (what was known before JWST). True keeps dust_cullen there instead,
-    #   to test whether the HST-alone sigma(z) depends on the z > 8 undusting
-    #   (paper App. B). Normalised False wherever it cannot act (JWST UV LF in, or
-    #   no Cullen beta at all). No token of its own: it acts through 'dustC'.
+    #   to test whether the HST-alone sigma(z) depends on the z > 8 undusting.
+    #   Normalised False wherever it cannot act (JWST UV LF in, or no Cullen beta
+    #   at all). No token of its own: it acts through 'dustC'.
     aha_tie: str = ''          # '' fits A_Ha; 'C00' or 'eq' TIES it to A_UV
-    #   (see AHA_TIE). A test of the fitted dust law (paper App. C): A1_dust,
-    #   q_dust and r_dust leave the vector, the A1 anchor goes with them, and
-    #   sigma_A stays as the scatter about the tied law. Tag token 'tie<conv>'.
+    #   (see AHA_TIE). A test of the fitted dust law: A1_dust, q_dust and r_dust
+    #   leave the vector, the A1 anchor goes with them, and sigma_A stays as the
+    #   scatter about the tied law. Tag token 'tie<conv>'.
     rdust: bool = True         # r_dust: redshift trend of A_Ha
     b1: bool = True            # beta1: redshift trend of the intrinsic decrement
     jwst_uvlf: bool = True     # include the JWST-era UVLF
@@ -464,13 +449,12 @@ class Flags:
     #   disjoint from JADES in sky and parent sample.
     #   ON in the baseline. The sample is ALPINE/CRISTAL main-sequence galaxies,
     #   biased to the massive end by the need for high-S/N spectra (Tsujita+25
-    #   Sec. 2.1; not [CII]-selected). It DOMINATES q and sigma_A: without
-    #   it q goes 0.70 -> 1.23 with a 2.5x larger error (paper App. C), so the paper
-    #   states that the dust slope rests on these 17 rows.
+    #   Sec. 2.1; not [CII]-selected).
     tsu_nonpara: bool = False  # decrement: Tsujita rows with their NON-PARAMETRIC SFRs
-    #   The baseline uses their parametric (delayed-tau) SFR_100. Their resolved test (Fig. 4b) compares SFR_10, not SFR_100, and finds no offset for either SFH (+0.09 / -0.11 dex); the choice moves no parameter by more than 0.2 sigma (P4.5).
-    #   True swaps in the continuity-prior column, to measure the SFH systematic
-    #   on q and sigma_A (paper App. C). Tag token 'tsuNP' in place of 'tsu'.
+    #   The baseline uses their parametric (delayed-tau) SFR_100. Their resolved
+    #   test (Fig. 4b) compares SFR_10, not SFR_100, and finds no offset for either
+    #   SFH (+0.09 / -0.11 dex). True swaps in the continuity-prior column, to
+    #   measure the SFH systematic on q and sigma_A. Tag token 'tsuNP' in place of 'tsu'.
     fix_natt: bool = False     # hold n_att at NATT_FIXED instead of sampling it
     #   The attenuation-curve index is NOT identifiable from a single Balmer
     #   ratio: it enters the decrement only through 0.4 (LAM^n - 1) A_Ha. Left
@@ -479,12 +463,9 @@ class Flags:
     #   Halpha and Hbeta are used; Paper II reaches [OII]3727 -- a factor 1.76
     #   in wavelength from Halpha against 1.35 for Hbeta -- and must sample it.
     #
-    #   THE TAG TOKEN IS 'nattfix' AND CARRIES NO VALUE, deliberately: every run
-    #   from here uses NATT_FIXED = NATT_CARDELLI. The one exception is the first
-    #   exploratory fit at the Calzetti value. NATT_FIXED is in
-    #   frozen_conventions(), so run_guard REFUSES to load a chain fitted at a
-    #   different value -- dump that run before changing the constant, because
-    #   afterwards it cannot be reloaded.
+    #   The tag token 'nattfix' carries no value: NATT_FIXED is in
+    #   frozen_conventions(), so run_guard refuses to load a chain fitted at a
+    #   different value.
     fix_pHa: bool = False      # hold p_Ha at PHA_FIXED instead of sampling it
     #   The HaLF constrains p_eff = p_Ha - 0.4 q, and the decrement constrains q
     #   on its own, so p_Ha IS identifiable -- but only as well as q is, and q
@@ -495,7 +476,7 @@ class Flags:
     half_logl_max: float = LOGL_MAX   # Halpha LF: drop bins with log L above this
     #   LOGL_MAX is the cut notebook 01 applies when it writes HaLF.txt. A LOWER
     #   value drops more bright bins at load time in HaLF_JWST_Z21: the AGN-
-    #   robustness variant (paper Sec. IV B) uses 42.5, asking whether p_Ha > 1 rests on the
+    #   robustness variant uses 42.5, asking whether p_Ha > 1 rests on the
     #   brightest bins. It cannot RAISE the cut: rows above LOGL_MAX are not in the
     #   file. A flag, not a change of LOGL_MAX, so the variant gets its own tag
     #   (token 'Lmax<value>') instead of colliding with the baseline's.
@@ -558,15 +539,13 @@ class Flags:
         if self.sector == 'halpha':               # no UVLF data in this run
             force.update(lens_uvlf=True, jwst_uvlf=True, hst_uvlf=True,
                          sigma_break=0.0)
-            # dustz is INHERITED, not forced. It cannot affect this sector's
-            # likelihood -- there is no UVLF module -- but figures.uvlf_data
-            # uses it to prepare the UV comparison rows, and preparing them
-            # under a different dust treatment from the run that produced the
-            # pinned backbone is simply wrong. The tag is unaffected: the dustz
-            # token is emitted only for the uvlf and joint sectors.
-            # Read off the source's TAG, the same pure-string trick growth_token
-            # uses: no file IO, no dependence on definition order, and it cannot
-            # go stale because the tag IS the run's identity.
+            # dustz is INHERITED from the source's tag, not forced. It
+            # cannot affect this sector's likelihood (there is no UVLF module),
+            # but figures.uvlf_data uses it to prepare the UV comparison rows,
+            # which must share the dust treatment of the pinned backbone. Read
+            # off the tag, as growth_token does: no file IO. The tag is
+            # unaffected: the dustz token is emitted only for the uvlf and joint
+            # sectors.
             force['dustz'] = 'dustz' in self.backbone_from.split('_')
             force['dust_cullen'] = 'dustC' in self.backbone_from.split('_')
             if self.fix_backbone:
@@ -735,11 +714,11 @@ MCZ_PAR = {'dlog10Mc_dz': (0.0, -0.4, 0.4, 0.03, 1)}
 # ---------------------------------------------------------------------------
 # sigma_MUV(z): the accretion-rate form (the paper's) and a broken-linear alternative
 # ---------------------------------------------------------------------------
-# The accretion rate g(z) = (1+z)H(z) is already in the backbone through
-# Eq. (2), so the form asserts that the excess dispersion tracks the rate at
-# which halos grow and introduces no new redshift scale. Over 4 < z < 20,
-# g(z)/g(Z_PIV) equals [(1+z)/(1+Z_PIV)]^2.5 to 0.4 per cent, so the physical
-# content is the INDEX, not the Hubble rate.
+# The accretion rate g(z) = (1+z)H(z) is already in the backbone through the
+# exponential accretion history, so the form asserts that the excess dispersion
+# tracks the rate at which halos grow and introduces no new redshift scale. Over
+# 4 < z < 20, g(z)/g(Z_PIV) equals [(1+z)/(1+Z_PIV)]^2.5 to 0.4 per cent, so the
+# physical content is the INDEX, not the Hubble rate.
 #
 # sigma_acc is the EXCESS dispersion at Z_PIV, added in quadrature, so
 # sigma(Z_PIV)^2 = sigma_MUV^2 + sigma_acc^2 exactly. Under this model
@@ -772,9 +751,9 @@ def sigma_z_name(model: str) -> str:
 
 
 # Radiation density of the fiducial CLASS run. The accretion ratio uses the SAME
-# E(z) as Eq. (2), radiation included; h cancels in the ratio, the Omegas do not.
-# Transcribed, not yet asserted against CLASS -- test_conventions runs without
-# classy by design, so the check belongs in assert_cosmology().
+# E(z) as the accretion history, radiation included; h cancels in the ratio, the
+# Omegas do not. Transcribed, not asserted against CLASS (test_conventions runs
+# without classy).
 OMEGA_R_FID = 9.1e-5
 ACC_OMEGAS = (COSMO_DERIVED['Omega_m'], OMEGA_R_FID,
               1. - COSMO_DERIVED['Omega_m'] - OMEGA_R_FID)
@@ -791,9 +770,9 @@ def z_dec_max():
 
 
 def z_uvlf_max():
-    """Last z_eff of the UV LF. sigma_MUV(z) is frozen above it -- the fifth
-    held-at-edge dependence, and the only one whose extrapolation diverges
-    rather than merely being uncertain."""
+    """Last z_eff of the UV LF. sigma_MUV(z) is frozen above it: the only
+    held-at-edge dependence whose extrapolation diverges rather than merely
+    being uncertain."""
     return data_fact('z_uvlf_max')
 
 
@@ -809,10 +788,10 @@ HA_PARS = {
     #   q_dust   mag per dex: 0.56 at z = 5 for A_UV (Overzier), ~0.7 (Garn & Best 2010)
     #   r_dust   mag per unit z
     'A1_dust': (0.45, 0.0, 5.0, 0.12, 1),
-    # q_dust ceiling at 5.0: a ceiling at 3.0 binds on the posterior. The turnover
+    # q_dust ceiling at 5.0 (a ceiling at 3.0 binds on the posterior). The turnover
     # condition 0.4 q > p_Ha is reachable for any p_Ha < 2, so the box never
-    # excludes the turnover -- it is REPORTED as a finding rather than forbidden
-    # by a prior.
+    # excludes the turnover: it is REPORTED as a finding rather than forbidden by a
+    # prior.
     'q_dust':  (0.75, 0.0, 5.0, 0.15, 1),
     # r_dust range: +-1 mag per unit z is far beyond anything the z = 4.5-6.3
     # HaLF data support, and negative values stay reachable.
@@ -828,15 +807,15 @@ DEC_PARS = {
 }
 # Gaussian prior on the Halpha calibration offset, imposed inside the HaLF
 # likelihood and switched by Flags.dkappa_prior. Off by default: against a
-# dkappa posterior of width ~0.15 an N(0, 0.3) is BINDING, so applying it
-# unconditionally conditioned every xi_ion statement on an unmentioned prior.
+# dkappa posterior of width ~0.15 an N(0, 0.3) is BINDING, and would condition
+# every xi_ion statement on it.
 DKAPPA_PRIOR = (0.0, 0.3)          # (mean, sigma) on dkappa, in dex
 
 
 # Nuisance parameters each likelihood module declares it needs. MontePython
 # errors if use_nuisance names a parameter the .param file does not declare, so
-# this must stay consistent with varying(); launch.write_switches() checks the
-# subset relation.
+# this must stay consistent with varying(); launch.install() checks the subset
+# relation.
 LIK_NUISANCE = {
     'UVLF_HST_ST_Z21':      ['alphastar', 'betastar', 'log10_epsstar',
                              'dlog10epsstardz', 'log10_Mc', 'sigma_MUV'],
@@ -886,7 +865,7 @@ def use_nuisance(f: Flags, name: str) -> list:
 
 def backbone_is_fixed(f: Flags) -> bool:
     """The Halpha sector answers what the line data say GIVEN the star-formation
-    history the UVLF determines. The two agree to <0.2 sigma when fitted
+    history the UVLF determines. The two agree when fitted
     separately, so refitting the backbone from Halpha data would re-derive it
     from weaker information. The parameters are still DECLARED -- the likelihood
     reads them -- but held at proposal sigma = 0."""
@@ -1012,11 +991,11 @@ BASELINE_JOINT = Flags(sector='joint', hst_uvlf=True, jwst_uvlf=True,
                        rdust=True, b1=True, dkappa_prior=False,
                        fix_natt=True)
 
-# The runs of Paper I (Table in App.), each ONE change from its baseline.
+# The runs of Paper I, each ONE change from its baseline.
 PAPER_RUNS = {
     'uvlf':        BASELINE_UVLF,
     'uvlf_hst':    replace(BASELINE_UVLF, jwst_uvlf=False),
-    # App. B: the z > 8 undusting swapped in each UV run
+    # the z > 8 undusting swapped in each UV run
     'uvlf_noC':    replace(BASELINE_UVLF, dust_cullen=False),       # Bouwens+14 beta held at z = 8
     'uvlf_hst_C':  replace(BASELINE_UVLF, jwst_uvlf=False, hst_cullen=True),   # HST alone, Cullen beta
     'halpha':      BASELINE_HALPHA,

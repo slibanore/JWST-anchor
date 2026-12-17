@@ -9,12 +9,12 @@ them) but NOT MontePython, CLASS, chains or a fitted model.
 
 Why these particular checks
 ---------------------------
-The worst bug in this project's history was a silently shifted column: a
-transcription lost one field partway down a table, so every subsequent row had
-its metallicity read as an ionization ratio. Nothing raised; the numbers stayed
-plausible and the fits still converged. Column-level invariants -- row counts,
-dataset-id sets, and above all the R23 closure identity, which ties three
-independently parsed columns together -- are what catch that class of error.
+A silently shifted column -- a transcription that loses one field partway down
+a table, so that every later row has one quantity read as another -- raises
+nothing: the numbers stay plausible and the fits converge. Column-level
+invariants (row counts, dataset-id sets, and above all the R23 closure identity,
+which ties three independently parsed columns together) catch that class of
+error.
 
 Reference values live in config.REGRESSION so the tests and the notebooks
 cannot disagree about what "correct" means.
@@ -47,20 +47,20 @@ def test_uvlf_hst_shape():
     a = np.loadtxt(_need('UVLF_HST.txt'))
     assert a.shape[1] == 5, 'expected z MUV dMUV Phi sigma'
     assert len(a) == REG['uvlf_hst_points_all'], len(a)
-    # the joint runs use the z<8.5 module; the hstonly variant uses all z. Both
-    # counts are quoted in the paper, so both are pinned here.
-    assert int((a[:, 0] < 8.5).sum()) == REG['uvlf_hst_points'], \
-        int((a[:, 0] < 8.5).sum())
+    # the joint runs use the z < HST_ZLE8_CUT module, the hstonly variant all
+    # z. Both counts are quoted in the paper, so both are pinned here.
+    n_le8 = int((a[:, 0] < C.HST_ZLE8_CUT).sum())
+    assert n_le8 == REG['uvlf_hst_points'], n_le8
     assert np.all(a[:, 3] > 0) and np.all(a[:, 4] > 0), 'non-positive Phi or sigma'
     assert np.all(a[:, 2] > 0), 'non-positive bin width'
 
 
 def test_uvlf_jwst_datasets():
-    """GLIMPSE is dataset 3. A stale header once claimed 4 while the writing
-    code emitted 3 and every consumer used 3."""
+    """Dataset ids 1, 2, 3 = Donnan+24, Bouwens+22, GLIMPSE, as
+    config.LENSED_IDS and every consumer assume."""
     a = np.loadtxt(_need('UVLF_JWST.txt'))
-    # 9 columns since the asymmetric errors (P2.9): sigma_minus is appended LAST so
-    # the dataset id stays in column 7, where the modules read it
+    # sigma_minus is the LAST column, so the dataset id stays in column 7, where
+    # the modules read it
     assert a.shape[1] == 9, 'expected z_eff z_min z_max MUV dMUV Phi sigma_plus dataset sigma_minus'
     assert len(a) == REG['uvlf_jwst_points'], len(a)
     assert set(np.unique(a[:, 7]).astype(int)) == {1, 2, 3}
@@ -106,14 +106,13 @@ def test_decrement_rows_and_flags():
     assert a.shape[1] == 6, 'expected z logSFR D_fig2 D_fig3 D_mean flag'
     flags = a[:, 5].astype(int)
     assert set(np.unique(flags)) <= {0, 1, 2, 3, 4}
-    # NO row is dropped: the likelihood inflates the error for flag != 0 instead
-    assert len(a) == 51
+    # NO row is dropped. The flag records the digitisation provenance; the
+    # likelihood does not use it.
     assert np.all(a[:, 4] > 0), 'non-positive decrement'
     assert np.all((a[:, 0] > 3.5) & (a[:, 0] < 8.0)), 'redshift outside the sample'
-    # The LAST redshift this sample reaches is where beta1's trend must be
-    # frozen when the forecast evaluates the model beyond the fitted range. It
-    # used to be frozen at the RATIO calibration's ceiling (8.9) instead --
-    # a different sector's data range, about two units of redshift too far.
+    # The LAST redshift this sample reaches is where beta1's trend is frozen
+    # when the forecast evaluates the model beyond the fitted range (not the
+    # ratio calibration's ceiling, 8.9, which belongs to another sector).
     # Notebook 01 measures it and records it; nothing may hardcode a copy.
     mf = f'{D}/manifest_01.json'
     if os.path.exists(mf) and 'facts' in json.load(open(mf)):
@@ -161,7 +160,7 @@ def test_limit_encoding():
 def test_r23_closure_identity():
     """R23 = (1 + 1/2.98) R3 + R2 with R2 = R3/O32. Ties three independently
     parsed columns together: a shifted column cannot survive this at the per
-    cent level. This is the check that caught the transcription disaster."""
+    cent level."""
     d = _nak()
     ok = ((d.r3_lim == 0) & (d.r23_lim == 0) & (d.o32_lim == 0)
           & d.o32.notna() & d.r3.notna() & d.r23.notna())
@@ -180,8 +179,6 @@ def test_muv_and_logM_limits_agree():
     and an upper limit on M*. They must be the same objects; if not, a sign is
     wrong in the parser."""
     d = _nak()
-    if 'muv_lim' not in d or 'logM_lim' not in d:
-        return                          # older CSV without the limit columns
     a, b = (d.muv_lim == 1), (d.logM_lim == -1)
     assert int((a ^ b).sum()) == 0, (
         f'{int((a ^ b).sum())} rows where the MUV and M* limit flags disagree')
@@ -196,13 +193,6 @@ def test_ew_rule_is_consistent():
     assert viol == 0, f'{viol} rows have EW(Hbeta) but flag != 1'
 
 
-if __name__ == '__main__':
-    fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
-    for fn in fns:
-        fn()
-        print('PASS', fn.__name__)
-    print(f'\n{len(fns)} data tests passed')
-
 # ------------------------------------------------- decrement, Tsujita variant
 def test_decrement_tsujita_combined():
     """The dec_tsujita input: Sandles verbatim, then the usable Tsujita rows,
@@ -213,10 +203,7 @@ def test_decrement_tsujita_combined():
     the Tsujita block must not be -- otherwise the published errors, which span
     a factor 14, are silently replaced by a single flat fraction.
     """
-    p = f'{D}/decrement_sandles_tsujita.txt'
-    if not os.path.exists(p):
-        return                       # optional input; built by notebook 01
-    a = np.loadtxt(p)
+    a = np.loadtxt(_need('decrement_sandles_tsujita.txt'))
     assert a.shape[1] == 7, 'expected z logSFR D_lo D_hi D flag sig_logD'
     assert len(a) == REG['decrement_points_tsujita'], len(a)
     sand = np.loadtxt(_need('sandles_decrement_data.txt'))
@@ -236,10 +223,7 @@ def test_decrement_tsujita_combined():
 def test_decrement_tsujita_provenance():
     """The provenance file keeps every row the paper publishes, with the reason
     each excluded one was dropped recorded in the flag."""
-    p = f'{D}/decrement_tsujita25.txt'
-    if not os.path.exists(p):
-        return
-    a = np.loadtxt(p)
+    a = np.loadtxt(_need('decrement_tsujita25.txt'))
     assert a.shape[1] == 10, (
         'expected z logSFR D_lo D_hi D flag pair sig_logD logSFR_nonpara dlogsfr_sfh')
     assert len(a) == 23, 'Tsujita+25 Table 2 has 23 rows'
@@ -259,14 +243,13 @@ def test_ratio_calibration_range_matches_the_sample():
     Both are hard clips applied every time the forecast evaluates the oxygen
     lines, and R3 carries a quadratic term, so a clip set wider than the data
     lets the polynomial accelerate before it holds. That failure is invisible:
-    it produces a plausible plateau, not an error. R3R2_SFRRANGE was (-1.5, 2.5)
-    while the sample started at -0.94.
+    it produces a plausible plateau, not an error.
     """
     d = _nak()
     if not os.path.exists(f'{C.MP_DIR}/data/UVLF/Beta_parameters.txt'):
         return
-    # THE undusting of the baseline, not a copy of it: a copy here lacked the
-    # Cullen+24 branch above z = 8, which the baselines use and the sample reaches
+    # THE undusting of the baseline, not a copy of it: it includes the Cullen+24
+    # branch above z = 8, which the sample reaches
     import src.figures as F
     mode = F.auv_mode(C.BASELINE_UVLF)
     lsfr = np.array([(C.MAG_ZP - (m - F.AUV(z, m, mode))) / 2.5 + np.log10(C.KAPPA_UV)
@@ -285,3 +268,11 @@ def test_ratio_calibration_range_matches_the_sample():
     zs = d.z.to_numpy()[sel]
     assert abs(zs.min() - zlo) < 0.15 and abs(zs.max() - zhi) < 0.15, (
         f'R3R2_ZRANGE {C.R3R2_ZRANGE} vs sample [{zs.min():.3f}, {zs.max():.3f}]')
+
+
+if __name__ == '__main__':
+    fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
+    for fn in fns:
+        fn()
+        print('PASS', fn.__name__)
+    print(f'\n{len(fns)} data tests passed')

@@ -6,7 +6,7 @@ Two cases:
            canonical MontePython way). They are still passed to CLASS, which runs
            ONCE at initialization and never again, so steps are likelihood-only.
            No Pantheon, no ns_prior.
-  'full'   free cosmology, Pantheon, ns_prior. Not used by the current analysis.
+  'full'   free cosmology, Pantheon, ns_prior. Not used in this analysis.
 
 CHAIN COLUMNS ARE DERIVED, NEVER HARDCODED. chain_columns(param_file) reads
 {name: column} from the .param file, because the layout -- [mult, -lnL] + varying
@@ -14,9 +14,9 @@ params in file order + derived params in file order -- changes with the varying
 set, which is exactly what the flag grammar varies.
 
 MontePython execution itself cannot be verified from inside this module: the
-smoke test is that verification, and must pass before any launch. Its s/step has
-historically OVERESTIMATED the production rate by a factor of a few, so treat it
-as an upper bound for budgeting.
+smoke test is that verification, and must pass before any launch. Its s/step
+OVERESTIMATES the production rate by a factor of a few: treat it as an upper
+bound for budgeting.
 """
 import subprocess, glob, time, json, signal, shutil
 from config import (GALLUMI_DIR, MP_DIR, ANALYSIS_DIR, CHAIN_DIR, SMOKE_DIR,
@@ -35,22 +35,16 @@ def FIG_DIR_notebook(nb):
     return fig_dir(str(nb))
 
 # ----------------------------------------------------------------------------------
-# GALLUMI-verbatim parameter definitions (start value, lower, upper, sigma, scale).
-# Start values = GALLUMI's published bestfit.
-# The boxes live in config.GALLUMI_PARS (Mc_slope spans [-3, 3]).
+# Cosmological parameters: (start, lower, upper, sigma, scale)
 # ----------------------------------------------------------------------------------
-# START VALUES COME FROM config.COSMO. write_param_file emits the cosmology block
-# from THIS table, so a second copy of the numbers here would be the cosmology
-# CLASS actually ran with, while config.COSMO was the one every manifest recorded.
-# Only the BOX and the proposal width belong here; those are sampler settings, not
-# cosmology. MontePython units: omega_b is scaled by 0.01, A_s enters as
-# ln(10^10 A_s).
+# Start values come from config.COSMO, the cosmology every manifest records. Only
+# the BOX and the proposal width belong here (sampler settings). MontePython
+# units: omega_b is scaled by 0.01, A_s enters as ln(10^10 A_s).
 from config import COSMO as _COSMO      # noqa: E402
 
-# ROUNDED to the precision the .param file has always carried: writing full float
-# precision would change the value CLASS is handed in the sixth significant digit,
-# which is harmless and still a change. The assertions below are the point --
-# they fail if config.COSMO is edited and this table is not.
+# Rounded to the precision the .param file carries: full float precision would
+# change the value handed to CLASS in the sixth significant digit. The assertions
+# below fail if config.COSMO is edited: the published chains use these values.
 _OB = round(_COSMO['omega_b'] * 100., 5)          # MontePython scale 0.01
 _OC = round(_COSMO['omega_cdm'], 7)
 _HH = round(_COSMO['h'], 4)
@@ -75,10 +69,9 @@ assert (_OB, _OC, _HH, _AS, _NS) == (2.23828, 0.1201075, 0.6781, 3.0448,
                                      0.9660499), (
     'the cosmology written into the .param file has moved off the values every '
     'chain on disk was run with: (%r)' % ((_OB, _OC, _HH, _AS, _NS),))
-# ONE DEFINITION. write_param_file emits the backbone block from THIS name, so a
-# local copy would mean a widened prior in config never reaching the .param file
-# while the manifest recorded the config value. ASTRO_PARS aliases config; the
-# Halpha block goes through extra_pars from config.varying().
+# ONE DEFINITION: ASTRO_PARS aliases config.BACKBONE_PARS, so the .param file and
+# the manifest carry the same prior boxes. The Halpha block goes through
+# extra_pars from config.varying().
 from config import BACKBONE_PARS as ASTRO_PARS      # noqa: E402
 M_PAR = ('M', (-1.943457e+01, None, None, 0.05, 1))   # Pantheon nuisance, only with Pantheon
 
@@ -124,7 +117,7 @@ def write_param_file(path, case, experiments, cosmo_fix=None, over_sampling='aut
                   (no CLASS-per-step cost asymmetry left to exploit).
     case='full' : free cosmology; M added automatically if 'Pantheon' in experiments;
                   over_sampling defaults to [1, 3, 1, 1] (cosmo, UVLF-nuisance x3,
-                  further blocks) exactly as in the tested notebook-3 file.
+                  further blocks).
     cosmo_fix   : optional {name: value} overriding the Planck-2018 fiducial start
                   values as the FIXED values (astro case only) -- e.g. to re-fix at
                   the full run's bestfit later. Values in SAMPLED units (omega_b in
@@ -136,9 +129,10 @@ def write_param_file(path, case, experiments, cosmo_fix=None, over_sampling='aut
                   is a DIFFERENT parametrisation (the GALLUMI module), so that
                   config.varying() alone decides the parameter vector. Writing
                   ASTRO_PARS as well declares alphastar and betastar with the
-                  Z21 boxes, which the GALLUMI start values lie outside of.                  
+                  Z21 boxes, which the GALLUMI start values lie outside of.
     extra_pars  : optional {name: (v0, lo, hi, sigma, scale)} of ADDITIONAL varying
-                  nuisance parameters written after the ASTRO block (e.g. HA_DEC_PARS).
+                  nuisance parameters written after the ASTRO block (e.g. the Halpha
+                  block of config.varying()).
     extra_start : optional {name: value} start overrides for extra_pars.
     """
     assert case in ('astro', 'full')
@@ -254,10 +248,10 @@ def smoke_test(P, param, bestfit, covmat, N=300, f=0.5, omp='1', update=50, supe
     """Short verification run in a throwaway folder; returns s/step = elapsed/N.
 
     For a new configuration this is the test that the stack accepts it at all.
-    Smoke rates have historically overestimated the production rate by a factor of
-    a few, so the suggested N is a floor, not a plan."""
-    # config.SMOKE_DIR, a subdirectory of CHAIN_DIR: throwaway output kept apart
-    # from the production runs rather than beside them under a smoke_ prefix.
+    Smoke rates overestimate the production s/step by a factor of a few, so the
+    suggested N is a floor, not a plan."""
+    # config.SMOKE_DIR, a subdirectory of CHAIN_DIR: throwaway output, kept apart
+    # from the production runs.
     smoke = f"{SMOKE_DIR}/{P['RUN_NAME']}"
     if os.path.exists(smoke):
         shutil.rmtree(smoke)
@@ -375,7 +369,7 @@ def gelman_rubin(P):
 
 
 # ==================================================================================
-# 4. Chain loading / plotting (verbatim conventions from notebook 3)
+# 4. Chain loading / plotting
 # ==================================================================================
 def load_chains(pattern):
     """Per-chain burn-in, MontePython convention: drop leading points until -lnL first
@@ -443,8 +437,6 @@ def triangle(runs, params, out=None, thin_to=4000, panel=1.55, label_fs=13, tick
     n = len(params)
 
     # thin once, and compute shared per-parameter limits across all runs
-    # runs entries may be (label, chain, cols, color) or
-    # (label, chain, cols, color, dict(filled=..., ls=...))
     runs = [r if len(r) == 5 else (*r, {}) for r in runs]
     thinned = []
     for (label, d, cols, color, sty) in runs:
@@ -549,7 +541,7 @@ def summarize(d, cols, names, flags, out=None, fixed=None,
 
     `suggested` records which one the edge test points to, and `quote` is that one.
     Printing both is deliberate, because the threshold is brittle: two posteriors
-    agreeing to 0.15 sigma have flipped between an interval and a one-sided limit
+    agreeing to 0.15 sigma can flip between an interval and a one-sided limit
     purely by crossing edge_frac. Which to put in the table is a judgement made
     against the prior-versus-posterior figure, not by a number crossing a
     threshold, so the notebook must show both.
@@ -652,7 +644,7 @@ def mp_report(pattern, param_file, strict=0.01, edge_frac=EDGE_FRAC_REPORT,
                  Gaussian posterior each likelihood-constrained direction
                  contributes 1/2 to <-lnL>-min, so N_eff ~ number of parameters
                  the DATA actually constrain; N_eff << n_varying means the rest
-                 are prior-dominated (the Q diagnosis, formalized);
+                 are prior-dominated;
       ESS        Kish effective sample size (sum w)^2 / sum w^2, per chain and
                  total. CAVEAT: ignores autocorrelation between accepted points,
                  so it is an UPPER bound -- use it to compare runs, not as an
@@ -712,9 +704,9 @@ def mp_report(pattern, param_file, strict=0.01, edge_frac=EDGE_FRAC_REPORT,
             elo = w[x < lo + edge_frac * span].sum() / w.sum()
             ehi = w[x > hi - edge_frac * span].sum() / w.sum()
             if elo > edge_frac / 2 and ehi > edge_frac / 2:
-                mark += ' PRIOR-FLAT?'          # both tails open: prior-dominated (the Q case)
+                mark += ' PRIOR-FLAT?'          # both tails open: prior-dominated
             elif max(elo, ehi) > edge_frac / 2:
-                mark += ' WALL?'                # one tail clipped (the beta* case)
+                mark += ' WALL?'                # one tail clipped by the prior
         if abs(disp) > 1: mark += ' RIDGE-DISP'
         r1s = f'{R1[n]:8.4f}' if n in R1 else '     fixed'
         print(f'{n:>18} {r1s} {mu:9.4f} {sd:8.4f} {p50:9.4f} {best:9.4f} {disp:+7.2f}  '
@@ -735,7 +727,7 @@ def mp_report(pattern, param_file, strict=0.01, edge_frac=EDGE_FRAC_REPORT,
     cov = ((X - mu).T * w) @ (X - mu) / w.sum()
     sd = np.sqrt(np.diag(cov))
     # Fixed and derived columns have sd = 0: force their correlations to 0 rather
-    # than dividing 0/0, which produced spurious r = +1.00 pairs.
+    # than dividing 0/0.
     sd_safe = np.where(sd > 0, sd, 1.)
     corr = cov / np.outer(sd_safe, sd_safe)
     vm = np.outer(sd > 0, sd > 0)

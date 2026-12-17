@@ -164,14 +164,12 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
                 # which MontePython execs as a NameError, minutes into a launch.
                 _set_attr(C.MP_LIK, name, 'sigma_z_model',   repr(_mod))
                 _set_attr(C.MP_LIK, name, 'sigma_acc_index', flags.sigma_acc_index)
-                # The last z_eff of the UV LF, from manifest_01.json. No literal
-                # here on purpose: a hardcoded 12.5 is the drift data_fact
-                # exists to prevent.
+                # The last z_eff of the UV LF, from manifest_01.json: no
+                # literal here (see config.data_fact).
                 _set_attr(C.MP_LIK, name, 'z_sigma_freeze',  C.z_uvlf_max())
-                # sigma_break belongs in THIS branch, not the UVLF one: the HaLF
-                # module reads it too. Written only for the UVLF modules once,
-                # a pinned Halpha run evaluated the inherited slope linearly
-                # from z = 5 instead of one-sided above the break.
+                # sigma_break belongs in THIS branch, not the UVLF one: the
+                # HaLF module reads it too, so a pinned Halpha run evaluates the
+                # inherited slope with the break of its source.
                 _set_attr(C.MP_LIK, name, 'sigma_break', _brk)
 
         if name.startswith('UVLF'):
@@ -203,7 +201,7 @@ def install(flags: C.Flags, verbose: bool = True) -> None:
             _set_attr(C.MP_LIK, name, 'data_file', repr(f'{C.DATA_DIR}/{_dec}'))
         if name == 'HaLF_JWST_Z21':
             _set_attr(C.MP_LIK, name, 'data_file', repr(f'{C.DATA_DIR}/HaLF.txt'))
-            # bright-end cut: LOGL_MAX in every run but the 42.5 variant (paper Sec. IV B)
+            # bright-end cut: LOGL_MAX in every run but the 42.5 variant
             _set_attr(C.MP_LIK, name, 'logL_max', flags.half_logl_max)
             _set_attr(C.MP_LIK, name, 'use_aha_prior', flags.aha_prior)
             # The dkappa Gaussian is a SWITCH, off by default. Applied
@@ -280,8 +278,8 @@ def write_inputs(flags: C.Flags, tag: str, seed_from=None,
     converged chain.
 
     A run seeded from, or PINNED to, a chain fitted under different frozen
-    conventions is a different model: the pinning source’s conventions are checked below; 
-    a seed source is not checked, because seeds only set starting values.
+    conventions is a different model. The pinning source's conventions are
+    checked below; a seed source is not, because seeds only set starting values.
     """
     var = C.varying(flags)          # sampled
     fix = C.fixed(flags)            # declared, pinned at the SOURCE chain's medians
@@ -303,8 +301,8 @@ def write_inputs(flags: C.Flags, tag: str, seed_from=None,
         src_tag = flags.backbone_from
         # The pinned values ARE the source run's posterior, so the source must
         # have been fitted under the CURRENT frozen conventions. load() does not
-        # check this; without the guard 04 would silently pin a backbone fitted
-        # at another kappa_UV or likelihood version.
+        # check this; without the guard notebook 04 would silently pin a backbone
+        # fitted at another kappa_UV or likelihood version.
         mf = f'{C.CHAIN_DIR}/{C.resolve_tag(src_tag)}/manifest.json'
         assert os.path.exists(mf), f'{src_tag}: no manifest, cannot verify its conventions'
         m = json.load(open(mf))

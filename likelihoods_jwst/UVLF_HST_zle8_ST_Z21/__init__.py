@@ -1,6 +1,6 @@
 ########################################################################
 # UVLF_HST_zle8_ST_Z21 -- zeus21-v2-native UVLF likelihood (HST-era compilation, z < hst_zle8_cut)
-# Derived from the certified UVLF_HST_ST_model1 (Sabti+ GALLUMI), with the SFR
+# Derived from UVLF_HST_ST_model1 of GALLUMI (Sabti et al.), with the SFR
 # backbone replaced by the zeus21-v2 parametrization. The observational layer
 # (Overzier undusting, Alcock-Paczynski, the error floor, the sigma_MUV kernel)
 # is unchanged.
@@ -10,8 +10,8 @@
 # held FIXED (proposal sigma = 0), so the mcmc_parameters entries carry start
 # values rather than a sampled state.
 #
-# SELF-CONTAINED, and every convention comes from the .data file, written at
-# launch from config.py. Nothing here is a literal.
+# SELF-CONTAINED, and every convention config owns comes from the .data file,
+# written at launch from config.py.
 ########################################################################
 
 from likelihood_class import Likelihood
@@ -66,8 +66,8 @@ class UVLF_HST_zle8_ST_Z21(Likelihood):
         self.UVLF_HST[:, 3] *= np.array(LF_corr)
         self.UVLF_HST[:, 4] *= np.array(LF_corr)
 
-        # Mass grid starts at 1e7, not 1e8: the fduty cutoff Matom(z~7) ~ 1.2e8
-        # Msun sits at the old grid edge and would truncate the faint end.
+        # Mass grid starts at 1e7: the fduty cutoff Matom(z~7) ~ 1.2e8 Msun would
+        # sit at a 1e8 edge and truncate the faint end.
         self.Mhalos = np.geomspace(1e7, 1e14, 1000)
 
         self._cosmo_key, self._hmf_cache = None, {}
@@ -164,8 +164,8 @@ class UVLF_HST_zle8_ST_Z21(Likelihood):
         return Hkms / self.MpcToKm * self.yrTos
 
     def MUV_of_Mh_vec(self, cosmo, data, z, Mh):
-        """<MUV>(Mh), vectorized over the whole mass grid. Nothing here touches
-        CLASS, which is what retires GALLUMI's per-mass loop."""
+        """<MUV>(Mh), vectorized over the whole mass grid, unlike GALLUMI's
+        per-mass loop. Nothing here touches CLASS."""
         q = lambda n: (data.mcmc_parameters[n]['current']
                        * data.mcmc_parameters[n]['scale'])
         eps = pow(10., q('log10_epsstar')) * pow(10., q('dlog10epsstardz')
@@ -204,8 +204,8 @@ class UVLF_HST_zle8_ST_Z21(Likelihood):
 
         'acc'    sigma^2 = sigma_MUV^2 + sigma_acc^2 [g(z)/g(z_piv)]^(2 eta),
                  g = (1+z)H(z). No break; the fiducial.
-        'broken' the legacy sigma + ds max(0, z - sigma_break) form, kept so
-                 earlier chains remain reproducible.
+        'broken' the alternative sigma + ds max(0, z - sigma_break) form, not
+                 used in the paper.
 
         use_dsigma_MUV_dz means "the growth parameter is sampled or pinned",
         whichever of the two it is. The floor applies in every branch, including

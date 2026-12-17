@@ -1,5 +1,4 @@
 # UVLF_JWST_ST_Z21: constants (zeus21-v2 values; ST identical to GALLUMI).
-# No BBN prior here -- it lived in the HST module and has been removed.
 # Every use_* switch and every constant config owns is REWRITTEN AT LAUNCH by
 # src/launch.install(); the committed values are the config defaults.
 UVLF_JWST_ST_Z21.c = 299792.458

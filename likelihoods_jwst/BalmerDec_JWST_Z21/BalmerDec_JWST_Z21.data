@@ -24,9 +24,8 @@ BalmerDec_JWST_Z21.frac_err = 0.2
 # with the sampled q. = config.SIGMA_LOGSFR_DEC.
 BalmerDec_JWST_Z21.sigma_logsfr = 0.3
 
-# = config.NATT_PRIOR. Moved from the Calzetti pair (1.08, 0.45) to Cardelli+89
-# when the Paper I baselines adopted fix_natt: NATT_FIXED is NATT_PRIOR[0], so
-# with n_att held there the prior term is identically zero.
+# = config.NATT_PRIOR, centred on Cardelli+89. NATT_FIXED is NATT_PRIOR[0], so
+# with n_att held there (Flags.fix_natt) the prior term is identically zero.
 BalmerDec_JWST_Z21.natt_prior_mean  = 1.177    # Cardelli+89 Galactic, R_V = 3.1
 BalmerDec_JWST_Z21.natt_prior_sigma = 0.25
 BalmerDec_JWST_Z21.use_nuisance = ['A1_dust', 'q_dust', 'r_dust', 'beta1', 'n_att', 'sigma_A']

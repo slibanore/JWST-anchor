@@ -5,7 +5,7 @@ Run from a notebook after the chain has converged:
     from src.dump_run import dump
     dump(TAG, FLAGS)
 
-Writes analysis_JWSTanchor/dumps/<tag>/ containing everything needed to redo
+Writes config.ANALYSIS_DIR/dumps/<tag>/ containing everything needed to redo
 the inference elsewhere: the configuration that ran, the convergence report,
 the posterior summary, and a THINNED chain. The chain is the point -- marginals,
 degeneracy directions and the comparison between two runs cannot be recovered
@@ -33,9 +33,8 @@ def dump(tag, flags, out_root=None, n_keep=8000, seed=0):
     assert glob.glob(pattern), f'no chains match {pattern}'
 
     # ---- 1. what actually ran ------------------------------------------------
-    # The flags, the resulting tag, the datasets, and the sampled/pinned split.
-    # This is what makes a chain interpretable months later, and it is the check
-    # that catches a pinned set of 6 where it should be 7.
+    # The flags, the resulting tag, the datasets, and the sampled/pinned split:
+    # what makes a chain interpretable without the code that produced it.
     cfg = dict(tag=resolved,
                flags={k: (v if isinstance(v, (int, float, str, bool, type(None)))
                           else str(v))

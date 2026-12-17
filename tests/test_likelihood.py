@@ -18,12 +18,11 @@ censored, and check the fit recovers the truth. The second test then shows what
 DISCARDING the censored rows would do -- which is the quantitative argument for
 the censored likelihood being worth its complexity.
 
-A note on getting the simulation right. The first version of this test censored
-by marking the LOWEST R3 values as lower limits, which is self-contradictory: a
-lower limit says the true value lies ABOVE the quoted bound. Simulated that way,
-the fit "failed" to recover parameters that the data did not actually contain.
-Censoring must place the quoted bound BELOW the true value for a lower limit and
-ABOVE it for an upper limit, which is what _simulate does.
+The simulation must censor the way limits are defined: the quoted bound lies
+BELOW the true value for a lower limit and ABOVE it for an upper limit, which is
+what _simulate does. Marking the lowest R3 values as lower limits instead would
+contradict the meaning of a limit, and the fit would "fail" to recover
+parameters the data do not contain.
 """
 import os
 import re
@@ -57,8 +56,8 @@ def _simulate(n=130, seed=2, f_cens3=0.29, f_cens2=0.37):
     """Draw from the model, then censor CORRECTLY.
 
     A lower limit lies BELOW the true value; an upper limit lies ABOVE it. The
-    censored fractions match the real sample (34 per cent of R3 rows, 47 per
-    cent of the R2-informative rows).
+    censored fractions are close to those of the real sample (29 per cent of
+    the R3 rows, 40 per cent of the R2-informative rows; notebook 05).
     """
     rng = np.random.default_rng(seed)
     sfr = rng.normal(0.4, 0.5, n)
@@ -128,19 +127,24 @@ def test_no_positional_access_to_the_draws():
     Consumers must go through ratios.PAR_NAMES -- directly, or via figures.RIX
     or a notebook-local IX built from it.
     """
-    import ast as _ast
+    import glob as _glob
+    import json as _json
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     bad = []
-    # every consumer is scanned: src/, src/forecast.py and the notebooks
-    import glob as _glob
+    # every consumer is scanned: the three modules and the notebooks' code cells
     targets = ['src/figures.py', 'src/forecast.py', 'src/model.py']
     targets += sorted(os.path.relpath(f, root)
-                      for f in _glob.glob(os.path.join(root, 'notebooks', '*.py')))
+                      for f in _glob.glob(os.path.join(root, 'notebooks', '*.ipynb')))
     for rel in targets:
         f = os.path.join(root, rel)
         if not os.path.exists(f):
             continue
-        for i, line in enumerate(open(f).read().splitlines(), 1):
+        if f.endswith('.ipynb'):
+            text = '\n'.join(''.join(c['source']) for c in _json.load(open(f))['cells']
+                             if c['cell_type'] == 'code')
+        else:
+            text = open(f).read()
+        for i, line in enumerate(text.splitlines(), 1):
             code = line.split('#')[0]
             if re.search(r'\b(rr|RR|draws)\s*\[\s*(\d|:\s*\d)', code):
                 bad.append(f'{rel}:{i}: {line.strip()[:70]}')
@@ -207,22 +211,18 @@ def test_measurement_offdiagonal_is_exact():
     d = _simulate()
     th = _theta({**TRUTH, 'rho': 0.0})
     _, _, c01 = covariance(th, d)
-    # the R3 slope is now LOCAL: a1 + 2 aq u, so the x-error term varies
+    # the R3 slope is LOCAL, a1 + 2 aq u, so the x-error term varies
     a1_eff = th[1] + 2. * th[3] * d.sfr
     expect = d.e3**2 + a1_eff * th[5] * d.sx**2
     assert np.allclose(c01, expect, atol=1e-14), 'off-diagonal is not analytic'
 
 
 def test_nine_vector_api_is_gone():
-    """The positional dispatchers are DELETED, not merely unused.
+    """No positional dispatcher exists in src/model.py.
 
-    src/model.py carried R3R2_NAMES (nine entries, no aq) with logR_direct() and
-    sigma_int_direct() indexing the draws by number. Under the real
-    ratios.PAR_NAMES, rr[3:6] is (aq, b0, b1) passed as (b0, b1, b2), and
-    rr[6], rr[7] are b2 and sigma_int_R3 returned as the two intrinsic scatters.
-    Nothing called them -- but this is the fourth time a positional access to
-    this vector has silently read the wrong parameter, so the API is removed
-    rather than left available."""
+    R3R2_NAMES (nine entries, no aq), logR_direct() and sigma_int_direct()
+    would index the draws by number: under ratios.PAR_NAMES, rr[3:6] would be
+    (aq, b0, b1) read as (b0, b1, b2). The API is absent, not merely unused."""
     import src.model as mz
     for name in ('R3R2_NAMES', 'logR_direct', 'sigma_int_direct'):
         assert not hasattr(mz, name), (
@@ -235,22 +235,21 @@ def test_nine_vector_api_is_gone():
 
 def _th(**over):
     """A theta dict in the form the forecast consumes.
- 
+
     sigma_z_model is REQUIRED, never defaulted, so the default here is explicit
-    too. It is 'broken' because the tests below were written against the
-    one-sided form and its break at z = 8 is what several of them assert on;
-    _th_acc is the fiducial-form counterpart."""
+    too. It is 'broken' because several tests below assert on its break at
+    z = 8; _th_acc is the fiducial-form counterpart."""
     th = dict(dkappa=-0.22, p_Ha=1.34, f_Ha=0.91, A1_dust=0.32, q_dust=1.87,
               r_dust=-0.23, sigma_A=0.74, beta1=-0.01, n_att=0.60,
               sigma_z_model='broken',
               sigma_MUV=0.80, dsigma_MUV_dz=0.22, sigma_break=8.0)
     th.update(over)
     return th
- 
+
 
 def _th_acc(**over):
     """The same, under the fiducial accretion form.
- 
+
     sigma^2(z) = sigma_MUV^2 + sigma_acc^2 [g(z)/g(5)]^(2 eta), g = (1+z)H(z).
     sigma_MUV is the FLOOR here, not the value at the pivot, so it is lowered
     to keep sigma(5) near the broken form's 0.80."""
@@ -269,10 +268,10 @@ def _rr():
 
 
 def _forecast_with_frozen_edges():
-    """src.forecast with the two data-derived freeze redshifts pinned.
+    """src.forecast with the three data-derived freeze redshifts pinned.
 
     They are normally read from notebook 01's manifest, which a clone need not
-    have. Overriding the two accessors keeps the test independent of the data
+    have. Overriding the three accessors keeps the test independent of the data
     tree while still exercising the real code path."""
     import src.forecast as FC
     FC.z_dust_max = lambda: 6.3
@@ -326,7 +325,7 @@ def test_line_scatter_grows_with_redshift():
             > FC.sigma_line_dex(th, 'Hb', rr, z=9.5)), 'and keep growing'
     # and a run that did not sample the slope must be flat everywhere
     flat = _th(r_dust=0.0, dsigma_MUV_dz=0.0, sigma_break=0.0)
-    assert abs(FC.sigma_line_dex(flat, 'Hb', rr, z=12.) 
+    assert abs(FC.sigma_line_dex(flat, 'Hb', rr, z=12.)
                - FC.sigma_line_dex(flat, 'Hb', rr, z=5.)) < 1e-12
     # the keys are ASSERTED, never defaulted: a missing one would silently
     # restore the flat behaviour this test exists to forbid
@@ -340,12 +339,12 @@ def test_line_scatter_grows_with_redshift():
 
 def test_scatter_under_the_accretion_form():
     """The fiducial sigma(z): sigma^2 = sigma_MUV^2 + sigma_acc^2 [g/g5]^(2 eta).
- 
+
     Three properties the broken form does not have, and one it shares.
     NO BREAK: the scatter grows from the lowest redshift the forecast touches,
     so a test that only checks "above 8" would pass for the wrong reason.
-    FROZEN: held at z_uvlf_max, which is the reason this form replaced the
-    other one -- oLIMpus evaluates sigma(z) on the zeus21 grid to z ~ 35.
+    FROZEN: held at z_uvlf_max, because oLIMpus evaluates sigma(z) on the
+    zeus21 grid to z ~ 35.
     NESTED: sigma_acc = 0 is exactly constant scatter.
     ASSERTED, not defaulted: same as the broken form.
     """
@@ -381,7 +380,7 @@ def test_scatter_under_the_accretion_form():
             pass
         else:
             raise AssertionError(f'a missing {drop} was silently defaulted')
-        
+
 def test_redshift_freezes_are_independent():
     """Three trends, three data ranges, three freezes: beta1 freezes at the
     decrement sample's own limit, not at the RATIO ceiling (8.9)."""

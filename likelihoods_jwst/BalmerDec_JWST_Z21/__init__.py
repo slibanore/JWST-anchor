@@ -22,8 +22,9 @@ favourable.
 
 SELF-CONTAINED: the module runs inside the MontePython process and cannot import
 src/. The Halpha-sector functions below are duplicates of src/model.py and
-tests/test_conventions.py asserts every copy agrees. All conventions come from
-the .data file, written at launch from config.py -- nothing here is hardcoded.
+tests/test_conventions.py asserts every copy agrees. Every convention config
+owns comes from the .data file, written at launch from config.py; LAM_RATIO, the
+one literal, is pinned to config.LAM by the same tests.
 """
 import os
 import numpy as np
@@ -64,7 +65,7 @@ def sd_A_trunc(x, sigma_A):
 
 
 def tied_A_Ha_table(z, betainterp, dbetainterp, mag_zp, kappaUV, k_ha, k_1600, es_eg):
-    """A_Ha TIED to the UV dust correction (Flags.aha_tie, paper App. C), on a
+    """A_Ha TIED to the UV dust correction (Flags.aha_tie), on a
     grid of log10 SFR at redshift z:
 
         A_Ha = k(Ha) / k(1600) * A_UV(z, MUV_obs) / (E_s/E_g),
@@ -102,7 +103,7 @@ def dlogD_dlogsfr(x, q, n, sigA, sigma_logsfr):
     A = max(0, X) bends at the switch-on, so the slope is 0.4 (LAM_RATIO^n - 1) q
     above it and zero below. A galaxy whose SFR is uncertain by sigma_logsfr
     straddles the bend, so the slope is weighted by P(X > 0), with X dispersed
-    by q sigma_logsfr in quadrature with sigma_A (P2.9; same form as the Halpha
+    by q sigma_logsfr in quadrature with sigma_A (same form as the Halpha
     switch). Reduces to the hard step as both go to zero.
     `x` is the PRE-floor argument."""
     s_X = np.hypot(q * sigma_logsfr, sigA)
@@ -132,16 +133,12 @@ class BalmerDec_JWST_Z21(Likelihood):
         self.logD_obs = np.log10(dec[:, 4])                 # D_mean column
 
         # Rows carrying no published uncertainty get the flat fraction. Column 5
-        # is the digitization provenance flag; it is NOT used to change the
-        # error. It once selected a second, identical value, so the "inflation"
-        # was a no-op -- and with frac_err free to move it would have inverted,
-        # giving the flagged rows a SMALLER error than the clean ones.
+        # is the digitization provenance flag; it does NOT change the error.
         self.sig_logD = np.full(len(dec), self.frac_err / np.log(10.))
 
         # PER-ROW ERRORS, for inputs that publish them. Column 6 carries
-        # sigma(log10 D), ZERO meaning "use the flat rule". Sandles rows are zero
-        # there, so a default run is byte-identical to before this switch
-        # existed. Asserted rather than defaulted: a 6-column file with the
+        # sigma(log10 D), ZERO meaning "use the flat rule"; the Sandles rows are
+        # zero there. Asserted rather than defaulted: a 6-column file with the
         # switch on is a configuration mistake, not a case to paper over.
         if self.use_row_sigma:
             assert dec.shape[1] >= 7, (
