@@ -1,4 +1,4 @@
-# A unified galaxy model for UV and H$\alpha$ emission at z>4 from JWST to Roman and SPHEREx
+# A unified galaxy model for UV and Ha emission at z>4 from JWST to Roman and SPHEREx
 
 Code, data and posterior chains for **Libanore et al. (2026)**, arXiv:[2612.XXXXX](https://arxiv.org/abs/XXXX.XXXXX) <!-- TODO: arXiv link -->.
 
@@ -12,11 +12,11 @@ summary.png
 
 **Backbone** (UV luminosity function). The star-formation rate is the exponential halo accretion rate times a double-power-law efficiency in $M_h/M_c$ (with a redshift-dependent normalisation) and a duty cycle. Halo abundances come from a Sheth–Tormen mass function computed with CLASS. $M_{\rm UV}$ scatters log-normally about its mean, and the scatter grows with the specific accretion rate $(1+z)H(z)$. The UV data are dust-corrected with the Overzier+11 relation (Bouwens+14 $\beta$ up to $z=8$, Cullen+24 $\beta$ above).
 
-**H&alpha; sector.** $L_{\rm H\alpha}$ is a power law in SFR with a free normalisation offset and slope. The attenuation $A_{\rm H\alpha}=\max[0,\,A_1+q(\log{\rm SFR}-1)+r(z-5)]$ has an intrinsic scatter, and the SFR scatter of the lines differs from that of the UV by a free factor.
+**H&alpha; sector.** $L_{\rm H\alpha}$ is a power law in SFR with a free normalisation offset and slope. The attenuation $A_{\rm H\alpha}=\max[0,A_1+q(\log{\rm SFR}-1)+r(z-5)]$ has an intrinsic scatter, and the SFR scatter of the lines differs from that of the UV by a free factor.
 
 **Balmer decrement.** Case B plus a redshift trend, reddened by the same $A_{\rm H\alpha}$. It breaks the degeneracy between the H&alpha; normalisation and the dust.
 
-The joint baseline samples 15 parameters: 7 for the backbone and 8 for the H&alpha; sector. The [O III]/H&beta; and [O II]/H&beta; ratios are calibrated separately against SFR, for the forecasts.
+The joint baseline samples 15 parameters: 7 for the backbone and 8 for the H&alpha; sector.
 
 ## Data
 
@@ -40,13 +40,13 @@ Each per-paper file has a provenance header: source table, units, and which corr
 config.py                 single source of truth: paths, cosmology, constants and pivots,
                           run flags and tag grammar, priors, the runs of the paper
 src/
-  model.py                zeus21-v2 backbone, UV LF, Hα layer (dust, Balmer decrement), line ratios
+  model.py                backbone, UV LF, Hα layer (dust, Balmer decrement), line ratios
   ratios.py               censored joint fit of [OIII]/Hβ and [OII]/Hβ against SFR
   chains.py               MontePython .param writer, smoke test, launch/monitor, chain loading, diagnostics
   launch.py               the launcher of notebooks 03/04/06: installs likelihoods, writes inputs, loads or launches
   figures.py              every figure and table of the paper, one function each
   population.py           the galaxy population of one posterior draw (halo mass x SFR scatter) and its integrals
-  forecast.py             parameters -> line luminosities and scatter, for the oLIMpus/zeus21 forecasts
+  forecast.py             parameters -> line luminosities and scatter, for the oLIMpus forecasts
   dump_run.py             bundles a finished run into a portable folder
   _gen_hst_modules.py     writes the two HST likelihood modules from one template
 likelihoods_jwst/         MontePython likelihoods (installed by notebook 02)
@@ -89,7 +89,7 @@ with three external codes cloned **inside the repository folder**:
 
 ```bash
 git clone https://github.com/slibanore/JWST-anchor.git
-cd LIMhighz_JWST
+cd JWST-anchor
 
 git clone https://github.com/lesgourg/class_public.git
 git -C class_public checkout v3.2.3
@@ -101,7 +101,7 @@ git clone https://github.com/NNSSA/GALLUMI_public.git
 
 Then follow the GALLUMI README to move its files into MontePython. Our likelihoods are installed by notebook 02.
 
-All paths are set in `config.py` relative to the repository root. To work from another folder, set `export JWSTANCHOR_BASE=/path/to/folder`.
+All paths are set in `config.py` relative to the repository root. 
 
 ## Running
 
@@ -119,18 +119,9 @@ The notebooks are meant to be run in order, from `notebooks/`.
 | `R1_roman_forecast` | Roman UV LF errors and the Fisher matrix added to the JWST posterior | joint baseline |
 | `S1_spherex_forecast` | SPHEREx H&alpha; power spectrum with oLIMpus: Fisher forecast and ionizing-photon budget | joint baseline, R1 |
 
-**Existing chains are loaded, not overwritten.** In 03, 04 and 06, set `WHICH` to a key of `config.PAPER_RUNS`. If the chains of that run exist under `analysis_JWSTanchor/chains/<tag>/` they are loaded; only if the folder is empty is MontePython launched, in the background, and the monitoring cell reports the Gelman–Rubin $R-1$. `FORCE = True` relaunches a run, archiving its existing chains.
+**Existing chains are loaded, not overwritten.** FORCE = True` relaunches a run, archiving its existing chains.
 
 **Tests.** `pytest tests/ -v` checks the conventions, the data files and the censored ratio likelihood in a few seconds, without CLASS or MontePython.
-
-## What is included
-
-- `data_jwst/`: every observable used in the paper.
-- `analysis_JWSTanchor/chains/joint_nolensUV_dsigacc_dustz_dustC_tsu_nattfix/`: the joint baseline (4 chains of 400,000 steps), with its `.param` file and manifest.
-- `analysis_JWSTanchor/chains/R3R2/`: posterior draws of the line-ratio calibration.
-- `analysis_JWSTanchor/fisher_roman_*.txt`: the Roman Fisher matrices.
-
-With these, `R1_roman_forecast` and `S1_spherex_forecast` run directly. The other runs of `config.PAPER_RUNS` (the sector fits and the variants) are not included, for size: notebooks 03, 04 and 06 regenerate them, and `07_paper_figures` needs all of them.
 
 ## Citation
 
