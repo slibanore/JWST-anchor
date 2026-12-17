@@ -792,11 +792,11 @@ def fig_triangle(runs, params=None, out=None, width=None, fs=None):
                         if n not in ('mult', 'mloglkl', 'sigma8', 'Omega_m')]
     sel = [r for r in runs if any(p in r.cols for p in params)]
     # Dashes in a corner plot cost readability, so they are used ONLY where they
-    # carry information: when a style was set deliberately (apply_uvlf_style),
-    # two runs share a colour and the dash plus the empty contour is what
-    # separates them. The dash that run_style derives from the data selection is
-    # for LINE plots, where colours may repeat across panels; here every run
-    # already has its own colour, so the contours stay solid and filled.
+    # carry information: when a style was set deliberately (Run.styled), two
+    # runs share a colour and the dash plus the empty contour is what separates
+    # them. The dash that run_style derives from the data selection is for LINE
+    # plots, where colours may repeat across panels; here every run already has
+    # its own colour, so the contours stay solid and filled.
     # SIZED FOR THE PAGE: `width` is the printed width (default the full page,
     # since a corner of 7-9 parameters is unreadable in one column), split
     # evenly into panels; label and tick fonts and tick sizes from PAPER.

@@ -36,7 +36,9 @@ from dataclasses import dataclass, asdict, fields, replace
 # ============================================================================
 # 1. Paths
 # ============================================================================
-BASE = os.environ.get('JWSTANCHOR_BASE', '/mnt/DATA/coding/LIMhighz_JWST')
+# The repository root by default (the folder of this file); override with
+# $JWSTANCHOR_BASE. The external codes below are expected inside it.
+BASE = os.environ.get('JWSTANCHOR_BASE', os.path.dirname(os.path.abspath(__file__)))
 
 GALLUMI_DIR = f'{BASE}/GALLUMI_public'
 MP_DIR = f'{BASE}/montepython_public'

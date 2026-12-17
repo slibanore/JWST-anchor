@@ -29,9 +29,10 @@ Four things this does that a least-squares fit cannot
 -----------------------------------------------------
 1. CENSORING, WITH OPPOSITE SIGNS PER LINE. An undetected Hbeta makes R3 a LOWER
    limit. An undetected [OII] makes O32 a lower limit and hence R2 = R3/O32 an
-   UPPER limit. Dropping either biases the faint end, in opposite directions: on
-   synthetic data, discarding them biases the R2 normalisation by +0.16 dex and
-   inflates its intrinsic scatter from 0.20 to 0.29.
+   UPPER limit. Ignoring either biases the faint end, in opposite directions: on
+   synthetic data (tests/test_likelihood.py), treating the limits as detections
+   biases the R2 normalisation by +0.07 dex and inflates its intrinsic scatter
+   from 0.20 to 0.27.
 2. JOINT FIT WITH A FREE CORRELATION. log R2 = log R3 - log O32 shares R3
    algebraically and Hbeta physically, so the residuals are correlated. That
    correlation is what cov_ln_pair(OIII, OII) needs for the cross-spectrum.
